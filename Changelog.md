@@ -1,3 +1,29 @@
+## Sloth Clash desktop `0.11.1` — 2026-12-13
+
+> ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.
+
+### English
+
+**🛰️ Mihomo core updated to `v1.19.35`**
+- New in the core: `dns.fake-ip-disable-mapping` (turns off the redir-host mapping in fake-ip mode), a configurable HTTP/2 stream receive window for XHTTP, WebSocket for GOST relay, an optional `userkey` for Snell v6 nodes.
+- Fixes: DIRECT UDP no longer loops back on itself when the outbound port matches the source port (macOS), IPv6 issues in TUN, `PROCESS-NAME` / `PROCESS-PATH` rules no longer miss on Linux when a process exits during the lookup, domains are always matched in lowercase, ShadowTLS v2 works with the X25519MLKEM768 key share, TUIC applies `ech-opts`, XHTTP no longer reuses expired connections or panics when the system clock is wrong, a connection that closes before sending anything no longer makes the sniffer skip that destination, Hysteria2 share links with port hopping on IPv6 and with encoded passwords import correctly, the DNS cache forgets lookups in flight when connections are reset. mieru 3.40.0, sing-tun 0.4.30.
+- All Sloth Clash core changes (XDrive, Desync, REALITY, finalmask and the rest) carry over unchanged.
+
+**🔒 Security updates**
+- The app and the core are built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`. `golang.org/x/net` moves to v0.64.0.
+- The script editor's HTML sanitizer (DOMPurify) moves to 3.5 (GHSA-hrxw-jjj6-2g2j).
+
+### Русский
+
+**🛰️ Ядро mihomo обновлено до `v1.19.35`**
+- Новое в ядре: `dns.fake-ip-disable-mapping` (отключает сопоставление redir-host в режиме fake-ip), настраиваемое окно приёма потока HTTP/2 для XHTTP, WebSocket для GOST relay, необязательный `userkey` для узлов Snell v6.
+- Исправления: DIRECT UDP больше не зацикливается сам на себя, когда исходящий порт совпадает с портом источника (macOS), проблемы IPv6 в TUN, правила `PROCESS-NAME` / `PROCESS-PATH` на Linux больше не промахиваются, если процесс завершился во время поиска, домены всегда сравниваются в нижнем регистре, ShadowTLS v2 работает с обменом ключами X25519MLKEM768, TUIC применяет `ech-opts`, XHTTP больше не переиспользует истёкшие соединения и не падает при неверных системных часах, соединение, закрытое без единого байта, больше не заставляет сниффер пропускать этот адрес, ссылки Hysteria2 с прыжками портов на IPv6 и с закодированным паролем импортируются правильно, кэш DNS забывает незавершённые запросы при сбросе соединений. mieru 3.40.0, sing-tun 0.4.30.
+- Все изменения ядра Sloth Clash (XDrive, Desync, REALITY, finalmask и остальные) перенесены без изменений.
+
+**🔒 Обновления безопасности**
+- Приложение и ядро собраны на Go 1.26.12, где исправлены GO-2026-7049, GO-2026-7051 и GO-2026-7052 в `net/http`. `golang.org/x/net` обновлён до v0.64.0.
+- Санитайзер HTML редактора скриптов (DOMPurify) обновлён до 3.5 (GHSA-hrxw-jjj6-2g2j).
+
 ## Sloth Clash desktop `0.11.0` — 2026-11-19
 
 > ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.

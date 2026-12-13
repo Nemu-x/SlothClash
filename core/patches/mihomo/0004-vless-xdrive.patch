@@ -13,7 +13,7 @@ hrefPath / hrefMethod) are an error instead of being ignored. Go 1.20 module:
 no min/max builtins.
 
 diff --git a/adapter/outbound/vless.go b/adapter/outbound/vless.go
-index 1e5b168f..3753bb2b 100644
+index 6baddf64..1faa0dbd 100644
 --- a/adapter/outbound/vless.go
 +++ b/adapter/outbound/vless.go
 @@ -24,7 +24,9 @@ import (
@@ -44,7 +44,7 @@ index 1e5b168f..3753bb2b 100644
  	BasicOption
  	Name              string            `proxy:"name"`
  	Server            string            `proxy:"server"`
-@@ -253,7 +259,7 @@ func (v *Vless) StreamConnContext(ctx context.Context, c net.Conn, metadata *C.M
+@@ -255,7 +261,7 @@ func (v *Vless) StreamConnContext(ctx context.Context, c net.Conn, metadata *C.M
  		c, err = vmess.StreamH2Conn(ctx, c, h2Opts)
  	case "grpc":
  		break // already handle in dialContext
@@ -53,7 +53,7 @@ index 1e5b168f..3753bb2b 100644
  		break // already handle in dialContext
  	default:
  		// default tcp network
-@@ -343,6 +349,8 @@ func (v *Vless) dialContext(ctx context.Context) (c net.Conn, err error) {
+@@ -345,6 +351,8 @@ func (v *Vless) dialContext(ctx context.Context) (c net.Conn, err error) {
  		return v.gunClient.Dial()
  	case "xhttp":
  		return v.xhttpClient.Dial(ctx)
@@ -62,7 +62,7 @@ index 1e5b168f..3753bb2b 100644
  	default:
  	}
  	return v.dialer.DialContext(ctx, "tcp", v.addr)
-@@ -350,6 +358,13 @@ func (v *Vless) dialContext(ctx context.Context) (c net.Conn, err error) {
+@@ -352,6 +360,13 @@ func (v *Vless) dialContext(ctx context.Context) (c net.Conn, err error) {
  
  // DialContext implements C.ProxyAdapter
  func (v *Vless) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
@@ -76,7 +76,7 @@ index 1e5b168f..3753bb2b 100644
  	c, err := v.dialContext(ctx)
  	if err != nil {
  		return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
-@@ -418,6 +433,12 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
+@@ -420,6 +435,12 @@ func (v *Vless) ProxyInfo() C.ProxyInfo {
  // Close implements C.ProxyAdapter
  func (v *Vless) Close() error {
  	var errs []error
@@ -89,7 +89,7 @@ index 1e5b168f..3753bb2b 100644
  	if v.gunClient != nil {
  		if err := v.gunClient.Close(); err != nil {
  			errs = append(errs, err)
-@@ -460,6 +481,23 @@ func parseVlessAddr(metadata *C.Metadata, xudp bool) *vless.DstAddr {
+@@ -462,6 +483,23 @@ func parseVlessAddr(metadata *C.Metadata, xudp bool) *vless.DstAddr {
  }
  
  func NewVless(option VlessOption) (*Vless, error) {
@@ -113,7 +113,7 @@ index 1e5b168f..3753bb2b 100644
  	var addons *vless.Addons
  	if len(option.Flow) >= 16 {
  		option.Flow = option.Flow[:16]
-@@ -558,6 +596,15 @@ func NewVless(option VlessOption) (*Vless, error) {
+@@ -560,6 +598,15 @@ func NewVless(option VlessOption) (*Vless, error) {
  	}
  
  	switch option.Network {
@@ -334,7 +334,7 @@ index 00000000..e80dd4df
 +	}
 +}
 diff --git a/adapter/parser.go b/adapter/parser.go
-index 68bccdbf..f7476cdc 100644
+index 065bcc27..f23bdd70 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -238,6 +238,10 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
@@ -345,9 +345,9 @@ index 68bccdbf..f7476cdc 100644
 +				_ = proxy.Close()
 +				return nil, fmt.Errorf("xdrive uses Mux.Cool internally and cannot be wrapped in smux")
 +			}
- 			proxy, err = outbound.NewSingMux(*muxOption, proxy)
+ 			wrapped, err := outbound.NewSingMux(*muxOption, proxy)
  			if err != nil {
- 				return nil, err
+ 				_ = proxy.Close()
 diff --git a/adapter/xdrive_test.go b/adapter/xdrive_test.go
 new file mode 100644
 index 00000000..b13c5def

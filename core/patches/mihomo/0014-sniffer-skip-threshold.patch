@@ -1,17 +1,18 @@
 diff --git a/component/sniffer/dispatcher.go b/component/sniffer/dispatcher.go
-index 3f5180ea..73926ec9 100644
+index a5c822d2..f44b72d5 100644
 --- a/component/sniffer/dispatcher.go
 +++ b/component/sniffer/dispatcher.go
-@@ -3,6 +3,8 @@ package sniffer
- import (
+@@ -4,7 +4,9 @@ import (
  	"bufio"
+ 	"context"
  	"errors"
 +	"fmt"
+ 	"io"
 +	"math"
  	"net/netip"
  	"time"
  
-@@ -36,6 +38,9 @@ type Dispatcher struct {
+@@ -39,6 +41,9 @@ type Dispatcher struct {
  	skipList        *lru.LruCache[netip.AddrPort, uint8]
  	forceDnsMapping bool
  	parsePureIp     bool
@@ -21,7 +22,7 @@ index 3f5180ea..73926ec9 100644
  }
  
  // configuredSniffer keeps protocol-specific behavior and policy together so
-@@ -137,11 +142,9 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
+@@ -140,11 +145,9 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
  		forceSniffer := sd.forceSniff(metadata)
  
  		dst := metadata.AddrPort()
@@ -36,8 +37,8 @@ index 3f5180ea..73926ec9 100644
  		}
  
  		host, config, err := sd.sniffDomain(conn, metadata)
-@@ -298,16 +301,39 @@ func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (s
- 	return "", SnifferConfig{}, ErrorSniffFailed
+@@ -313,16 +316,39 @@ func shouldCacheSniffFailure(conn *N.BufferedConn, err error) bool {
+ 	return true
  }
  
 +// skipFailed reports whether sniffing dst failed more than skipThreshold times
@@ -77,7 +78,7 @@ index 3f5180ea..73926ec9 100644
  type Config struct {
  	Enable          bool
  	Sniffers        map[sniffer.Type]SnifferConfig
-@@ -317,9 +343,21 @@ type Config struct {
+@@ -332,9 +358,21 @@ type Config struct {
  	SkipDomain      []C.DomainMatcher
  	ForceDnsMapping bool
  	ParsePureIp     bool
@@ -99,7 +100,7 @@ index 3f5180ea..73926ec9 100644
  	dispatcher := Dispatcher{
  		enable:          snifferConfig.Enable,
  		forceDomain:     snifferConfig.ForceDomain,
-@@ -329,6 +367,7 @@ func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
+@@ -344,6 +382,7 @@ func NewDispatcher(snifferConfig *Config) (*Dispatcher, error) {
  		skipList:        lru.New(lru.WithSize[netip.AddrPort, uint8](128), lru.WithAge[netip.AddrPort, uint8](600)),
  		forceDnsMapping: snifferConfig.ForceDnsMapping,
  		parsePureIp:     snifferConfig.ParsePureIp,
@@ -170,10 +171,10 @@ index 00000000..18f0adf8
 +	assert.Error(t, err)
 +}
 diff --git a/config/config.go b/config/config.go
-index 0d75097b..614c42b8 100644
+index 71c3423b..0cbe4129 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -383,6 +383,7 @@ type RawSniffer struct {
+@@ -387,6 +387,7 @@ type RawSniffer struct {
  	Ports           []string `yaml:"port-whitelist" json:"port-whitelist"`
  	ForceDnsMapping bool     `yaml:"force-dns-mapping" json:"force-dns-mapping"`
  	ParsePureIp     bool     `yaml:"parse-pure-ip" json:"parse-pure-ip"`
@@ -181,7 +182,7 @@ index 0d75097b..614c42b8 100644
  
  	Sniff map[string]RawSniffingConfig `yaml:"sniff" json:"sniff"`
  }
-@@ -1788,6 +1789,10 @@ func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider
+@@ -1802,6 +1803,10 @@ func parseSniffer(snifferRaw RawSniffer, ruleProviders map[string]P.RuleProvider
  		Enable:          snifferRaw.Enable,
  		ForceDnsMapping: snifferRaw.ForceDnsMapping,
  		ParsePureIp:     snifferRaw.ParsePureIp,

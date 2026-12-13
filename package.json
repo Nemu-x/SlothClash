@@ -135,7 +135,7 @@
       "unrs-resolver"
     ],
     "overrides": {
-      "dompurify@<3.4.17": "^3.4.17",
+      "dompurify@<3.5.0": "^3.5.0",
       "js-cookie@<3.0.6": "^3.0.8"
     }
   }

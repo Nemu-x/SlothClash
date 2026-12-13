@@ -1,6 +1,6 @@
 diff --git a/adapter/direct_desync_test.go b/adapter/direct_desync_test.go
 new file mode 100644
-index 0000000..90768c6
+index 00000000..90768c6f
 --- /dev/null
 +++ b/adapter/direct_desync_test.go
 @@ -0,0 +1,34 @@
@@ -39,19 +39,19 @@ index 0000000..90768c6
 +	}
 +}
 diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
-index 1e2b2ef..9f9face 100644
+index 57653b73..13a7200b 100644
 --- a/adapter/outbound/direct.go
 +++ b/adapter/outbound/direct.go
-@@ -4,6 +4,8 @@ import (
- 	"context"
- 	"fmt"
+@@ -6,6 +6,8 @@ import (
+ 	"net/netip"
+ 	"runtime"
  
 +	"github.com/Nemu-x/desync"
 +
  	"github.com/metacubex/mihomo/component/dialer"
  	"github.com/metacubex/mihomo/component/loopback"
  	"github.com/metacubex/mihomo/component/resolver"
-@@ -13,11 +15,13 @@ import (
+@@ -15,11 +17,13 @@ import (
  type Direct struct {
  	*Base
  	loopBack *loopback.Detector
@@ -66,7 +66,7 @@ index 1e2b2ef..9f9face 100644
  }
  
  // DialContext implements C.ProxyAdapter
-@@ -31,6 +35,11 @@ func (d *Direct) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn,
+@@ -33,6 +37,11 @@ func (d *Direct) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn,
  	if err != nil {
  		return nil, err
  	}
@@ -80,7 +80,7 @@ index 1e2b2ef..9f9face 100644
  
 diff --git a/adapter/outbound/direct_desync.go b/adapter/outbound/direct_desync.go
 new file mode 100644
-index 0000000..bc4da56
+index 00000000..bc4da560
 --- /dev/null
 +++ b/adapter/outbound/direct_desync.go
 @@ -0,0 +1,90 @@
@@ -176,7 +176,7 @@ index 0000000..bc4da56
 +}
 diff --git a/adapter/outbound/direct_desync_test.go b/adapter/outbound/direct_desync_test.go
 new file mode 100644
-index 0000000..734fd07
+index 00000000..734fd07f
 --- /dev/null
 +++ b/adapter/outbound/direct_desync_test.go
 @@ -0,0 +1,115 @@
@@ -296,7 +296,7 @@ index 0000000..734fd07
 +	}
 +}
 diff --git a/adapter/parser.go b/adapter/parser.go
-index f7476cd..9a0d9c7 100644
+index f23bdd70..e4b44cea 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -131,7 +131,7 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
@@ -309,7 +309,7 @@ index f7476cd..9a0d9c7 100644
  		dnsOptions := &outbound.DnsOption{BasicOption: basicOption}
  		err = decoder.Decode(mapping, dnsOptions)
 diff --git a/go.mod b/go.mod
-index 24c0c29..85218a6 100644
+index d94e7362..77e1956d 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -3,6 +3,7 @@ module github.com/metacubex/mihomo
@@ -321,7 +321,7 @@ index 24c0c29..85218a6 100644
  	github.com/coreos/go-iptables v0.8.0
  	github.com/dlclark/regexp2 v1.12.0
 diff --git a/go.sum b/go.sum
-index 22175a6..f42640b 100644
+index 7260fc10..6d5cf4d2 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -331,3 +331,5 @@ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8

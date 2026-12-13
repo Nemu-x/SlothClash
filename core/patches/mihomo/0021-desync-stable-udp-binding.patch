@@ -1,5 +1,5 @@
 diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
-index 8b01f88..a5274e1 100644
+index dcd9bf8b..cc4187e4 100644
 --- a/adapter/outbound/direct.go
 +++ b/adapter/outbound/direct.go
 @@ -4,6 +4,7 @@ import (
@@ -7,10 +7,10 @@ index 8b01f88..a5274e1 100644
  	"errors"
  	"fmt"
 +	"net"
+ 	"net/netip"
+ 	"runtime"
  	"sync/atomic"
- 
- 	"github.com/Nemu-x/desync"
-@@ -23,6 +24,7 @@ type Direct struct {
+@@ -25,6 +26,7 @@ type Direct struct {
  	desyncDNSFallback  bool
  	desyncDNSFallbacks atomic.Uint64
  	desyncActivity     *directUDPActivity
@@ -18,7 +18,7 @@ index 8b01f88..a5274e1 100644
  }
  
  type DirectOption struct {
-@@ -68,6 +70,35 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+@@ -70,6 +72,35 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
  	if err := d.ResolveUDP(ctx, metadata); err != nil {
  		return nil, err
  	}
@@ -51,10 +51,10 @@ index 8b01f88..a5274e1 100644
 +			return NewPacketConn(&observedDesyncPacketConn{PacketConn: pc, activity: d.desyncActivity}, d), nil
 +		}
 +	}
- 	pc, err := dialer.NewDialer(d.DialOptions()...).ListenPacket(ctx, "udp", "", metadata.AddrPort())
+ 	packetDialer := dialer.NewDialer(d.DialOptions()...)
+ 	pc, err := packetDialer.ListenPacket(ctx, "udp", "", metadata.AddrPort())
  	if err != nil {
- 		return nil, err
-@@ -152,3 +183,10 @@ func NewCompatible() *Direct {
+@@ -169,3 +200,10 @@ func NewCompatible() *Direct {
  		loopBack: loopback.NewDetector(),
  	}
  }
@@ -66,7 +66,7 @@ index 8b01f88..a5274e1 100644
 +	return nil
 +}
 diff --git a/adapter/outbound/direct_desync.go b/adapter/outbound/direct_desync.go
-index b818af7..d9b65a8 100644
+index b818af7f..d9b65a83 100644
 --- a/adapter/outbound/direct_desync.go
 +++ b/adapter/outbound/direct_desync.go
 @@ -22,9 +22,10 @@ type DirectDesyncOption struct {
@@ -105,7 +105,7 @@ index b818af7..d9b65a8 100644
  }
 diff --git a/adapter/outbound/direct_desync_binding.go b/adapter/outbound/direct_desync_binding.go
 new file mode 100644
-index 0000000..17d80a1
+index 00000000..17d80a14
 --- /dev/null
 +++ b/adapter/outbound/direct_desync_binding.go
 @@ -0,0 +1,639 @@
@@ -750,7 +750,7 @@ index 0000000..17d80a1
 +}
 diff --git a/adapter/outbound/direct_desync_binding_test.go b/adapter/outbound/direct_desync_binding_test.go
 new file mode 100644
-index 0000000..0443f8c
+index 00000000..0443f8c5
 --- /dev/null
 +++ b/adapter/outbound/direct_desync_binding_test.go
 @@ -0,0 +1,567 @@

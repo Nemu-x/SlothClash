@@ -72,6 +72,13 @@ func TestMain(m *testing.M) {
 	// One candidate set on every OS: the goldens and the strategy IDs the
 	// tests expect are Windows' (every method).
 	desyncCaps = desynctest.Windows()
+	// No core features either, whatever core a local prebuild embedded: a
+	// patched core's core-build.json lists "transfer-test", which sends the
+	// desync probes to /transfer, an endpoint the fake core does not serve.
+	// CI has no core-build.json, so this is the set it tests with. Tests that
+	// need features set them with withDesyncCoreFeatures.
+	embeddedCoreFeatures()
+	embeddedCoreFeaturesValue = nil
 	code := m.Run()
 	if fakeCoreDir != "" {
 		_ = os.RemoveAll(fakeCoreDir)

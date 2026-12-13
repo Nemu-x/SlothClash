@@ -1,8 +1,8 @@
 {
   "$comment": "Patched mihomo core shipped by SlothClash: upstream tag + core/patches/mihomo, built by scripts/core-build.mjs in every release run (desktop-artifacts.yml -> core-build.yml). See docs/core-patches.md. Bump: edit tag/commit (and patch hashes), open a PR; the Core build workflow must pass. A patch's optional feature is a capability token of the built series (scripts/core-build.mjs FEATURE_ORDER) the app checks before using that capability. citrusCompat is the latest Citrus release tag whose client surface the compat suite covers; the subscription User-Agent advertises it as citrus/<tag>. Bump it together with a Citrus release sync.",
   "upstream": "https://github.com/MetaCubeX/mihomo",
-  "tag": "v1.19.34",
-  "commit": "0455d0d28c4526937380505153e65a843d8612e8",
+  "tag": "v1.19.35",
+  "commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
   "citrusCompat": "v1.0.0-beta.3",
   "patches": [
     {
@@ -19,7 +19,7 @@
     },
     {
       "file": "0004-vless-xdrive.patch",
-      "sha256": "d2bb7e96e21a019e5fe4328c92609db0c17a85ba997807d26d19a9f07648de56",
+      "sha256": "e429bfed1c61aa94046731afb114d297d45242d9b0901bb68140141919cdfb36",
       "feature": "xdrive"
     },
     {
@@ -64,11 +64,11 @@
     },
     {
       "file": "0014-sniffer-skip-threshold.patch",
-      "sha256": "739dd496c8463c2088a83003a824babf3104767380a8b4fe883a41724f3b6e3b"
+      "sha256": "2fb684b6a1c56b5d0fd46d500cf798b9fc571c1deb2b9f45c5ab5b12e0a685fc"
     },
     {
       "file": "0015-dns-serve-expired.patch",
-      "sha256": "4122639557882fea67efd205e9a19f3bb551a15649224921577730c4a360dbf8"
+      "sha256": "874e3253f13549a788f671cb82feaa173d02afc1d0a4ff9c805933e0d0c7551a"
     },
     {
       "file": "0016-xdrive-local-template-tests-only.patch",
@@ -76,7 +76,7 @@
     },
     {
       "file": "0017-direct-desync.patch",
-      "sha256": "9fbabbc0d3f507abb1373ad643aa667b0db6324e12eb1eabc357a0d69096a296",
+      "sha256": "852434be570cae0431d21fc55710cd1cbf2f644f2155535b520281d70324cc95",
       "feature": "desync"
     },
     {
@@ -85,7 +85,7 @@
     },
     {
       "file": "0019-desync-dns-udp.patch",
-      "sha256": "a9e506dca79a7f575174346145441f04da8780ad3d4592c9eb5c42e68b31c48f",
+      "sha256": "440a587a716daa3a9a6f2169edb3fc7bd83f6a37351499b085615e9a6cef80ac",
       "feature": "desync-udp"
     },
     {
@@ -95,7 +95,7 @@
     },
     {
       "file": "0021-desync-stable-udp-binding.patch",
-      "sha256": "da96000d11841e3e79a5240f608c26061878e294d2891857ce02e0fe77473f76"
+      "sha256": "46104980c8385cb5aaab481767c577215290b13da7b3e7b3ba3b22a5f8979a10"
     },
     {
       "file": "0022-desync-profile-reserve.patch",
@@ -157,7 +157,7 @@
     },
     {
       "file": "0037-xhttp-packet-up-pipelining.patch",
-      "sha256": "d255abd8f6def09252172c80267fdd5778fbacbd997155f307f4898bc9dec153"
+      "sha256": "692c783aaa1eedd44f4798b1a3bc73379358c69daaefc979ce5ca178df8b8c78"
     },
     {
       "file": "0038-relay-batched-small-buffer-copy.patch",
@@ -165,7 +165,7 @@
     },
     {
       "file": "0039-vless-mux-cool.patch",
-      "sha256": "7a54567061e5fffdd71ba4b0a844506b771287711773e1e9024f86bf8e2dddc8"
+      "sha256": "4ac04dd30614f53030c8ee6e46b8df36b45efc27082f7f8219f9e58823f7ecea"
     },
     {
       "file": "0040-listener-close-races.patch",

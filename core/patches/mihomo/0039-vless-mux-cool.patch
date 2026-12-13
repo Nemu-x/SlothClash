@@ -882,10 +882,10 @@ index 00000000..b04b4d1a
 +	}
 +}
 diff --git a/adapter/outbound/vless.go b/adapter/outbound/vless.go
-index 3753bb2b..e01da23d 100644
+index 1faa0dbd..8eed4838 100644
 --- a/adapter/outbound/vless.go
 +++ b/adapter/outbound/vless.go
-@@ -301,7 +301,10 @@ func (v *Vless) streamConnContext(ctx context.Context, c net.Conn, metadata *C.M
+@@ -303,7 +303,10 @@ func (v *Vless) streamConnContext(ctx context.Context, c net.Conn, metadata *C.M
  		}
  		conn, err = v.client.StreamConn(c, parseVlessAddr(metadata, v.option.XUDP))
  	} else {
@@ -970,7 +970,7 @@ index 00000000..4962617c
 +	}
 +}
 diff --git a/adapter/parser.go b/adapter/parser.go
-index 66079e88..988c3440 100644
+index 6a488cc0..21432805 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -2,11 +2,13 @@ package adapter
@@ -1000,8 +1000,8 @@ index 66079e88..988c3440 100644
 +
  	if muxMapping, muxExist := mapping["smux"].(map[string]any); muxExist {
  		muxOption := &outbound.SingMuxOption{}
- 		err = decoder.Decode(muxMapping, muxOption)
-@@ -273,6 +282,55 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 		if err := decoder.Decode(muxMapping, muxOption); err != nil {
+@@ -275,6 +284,55 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
  	return NewProxy(proxy), nil
  }
  

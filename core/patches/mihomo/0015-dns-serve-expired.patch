@@ -1,8 +1,8 @@
 diff --git a/config/config.go b/config/config.go
-index 614c42b8..bc8753c6 100644
+index 0cbe4129..47ea557f 100644
 --- a/config/config.go
 +++ b/config/config.go
-@@ -174,6 +174,11 @@ type DNS struct {
+@@ -175,6 +175,11 @@ type DNS struct {
  	ProxyServerPolicy     []dns.Policy
  	DirectNameServer      []dns.NameServer
  	DirectFollowPolicy    bool
@@ -14,7 +14,7 @@ index 614c42b8..bc8753c6 100644
  }
  
  // Profile config
-@@ -242,6 +247,9 @@ type RawDNS struct {
+@@ -245,6 +250,9 @@ type RawDNS struct {
  	DefaultNameserver            []string                            `yaml:"default-nameserver" json:"default-nameserver"`
  	CacheAlgorithm               string                              `yaml:"cache-algorithm" json:"cache-algorithm"`
  	CacheMaxSize                 int                                 `yaml:"cache-max-size" json:"cache-max-size"`
@@ -24,7 +24,7 @@ index 614c42b8..bc8753c6 100644
  	NameServerPolicy             *orderedmap.OrderedMap[string, any] `yaml:"nameserver-policy" json:"nameserver-policy"`
  	ProxyServerNameserver        []string                            `yaml:"proxy-server-nameserver" json:"proxy-server-nameserver"`
  	ProxyServerNameserverPolicy  *orderedmap.OrderedMap[string, any] `yaml:"proxy-server-nameserver-policy" json:"proxy-server-nameserver-policy"`
-@@ -515,6 +523,7 @@ func DefaultRawConfig() *RawConfig {
+@@ -521,6 +529,7 @@ func DefaultRawConfig() *RawConfig {
  			EnhancedMode:   C.DNSMapping,
  			FakeIPRange:    "198.18.0.1/16",
  			FakeIPTTL:      1,
@@ -32,7 +32,7 @@ index 614c42b8..bc8753c6 100644
  			FallbackFilter: RawFallbackFilter{
  				GeoIP:     true,
  				GeoIPCode: "CN",
-@@ -1448,6 +1457,17 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
+@@ -1460,6 +1469,17 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
  		EnhancedMode:      cfg.EnhancedMode,
  		CacheAlgorithm:    cfg.CacheAlgorithm,
  		CacheMaxSize:      cfg.CacheMaxSize,
@@ -51,7 +51,7 @@ index 614c42b8..bc8753c6 100644
  	var err error
  	if dnsCfg.NameServer, err = parseNameServer(cfg.NameServer, cfg.RespectRules, cfg.PreferH3); err != nil {
 diff --git a/dns/resolver.go b/dns/resolver.go
-index b8742f24..20848c62 100644
+index eb3f3569..1514bcb1 100644
 --- a/dns/resolver.go
 +++ b/dns/resolver.go
 @@ -48,6 +48,11 @@ type Resolver struct {
@@ -112,7 +112,7 @@ index b8742f24..20848c62 100644
  // ExchangeWithoutCache a batch of dns request, and it do NOT GET from cache
  func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
  	q := m.Question[0]
-@@ -483,6 +520,11 @@ type Config struct {
+@@ -490,6 +527,11 @@ type Config struct {
  	ProxyServerPolicy    []Policy
  	CacheAlgorithm       string
  	CacheMaxSize         int
@@ -124,7 +124,7 @@ index b8742f24..20848c62 100644
  }
  
  func (config Config) newCache() dnsCache {
-@@ -633,6 +675,14 @@ func NewResolver(config Config) (rs Resolvers) {
+@@ -640,6 +682,14 @@ func NewResolver(config Config) (rs Resolvers) {
  		r.fallbackLazyQuery = config.FallbackLazyQuery
  	}
  
@@ -263,10 +263,10 @@ index 00000000..783374b9
 +	}
 +}
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index c240de22..a3dbe3ca 100644
+index 66a0a976..94b7593b 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
-@@ -264,6 +264,10 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
+@@ -270,6 +270,10 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
  		DirectFollowPolicy:   c.DirectFollowPolicy,
  		CacheAlgorithm:       c.CacheAlgorithm,
  		CacheMaxSize:         c.CacheMaxSize,
@@ -276,4 +276,4 @@ index c240de22..a3dbe3ca 100644
 +		ServeExpiredClientTimeout: c.ServeExpiredClientTimeout,
  	})
  	m := dns.NewEnhancer(dns.EnhancerConfig{
- 		IPv6:          ipv6,
+ 		IPv6:                 ipv6,

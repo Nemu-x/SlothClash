@@ -27,7 +27,9 @@ VIAddVersionKey "FileDescription" "${INFO_PRODUCTNAME} Installer"
 VIAddVersionKey "ProductVersion"  "${INFO_PRODUCTVERSION}"
 VIAddVersionKey "FileVersion"     "${INFO_PRODUCTVERSION}"
 VIAddVersionKey "LegalCopyright"  "${INFO_COPYRIGHT}"
-VIAddVersionKey "ProductName"     "${INFO_PRODUCTNAME}"
+# Must equal the SignPath project name (signing metadata rule). Only the version
+# resource: INFO_PRODUCTNAME also names the install dir, so it cannot change.
+VIAddVersionKey "ProductName"     "SlothClash"
 
 ManifestDPIAware true
 

@@ -22,6 +22,11 @@ permissions:
   contents: read
   actions: read
 
+env:
+  # release-signing needs a manual approval, so it only applies to v* tags;
+  # a manual run would otherwise hang waiting for one.
+  SIGNING_POLICY: ${{ (startsWith(github.ref, 'refs/tags/v') || vars.SIGNPATH_SIGNING_POLICY == 'test-signing') && vars.SIGNPATH_SIGNING_POLICY || '' }}
+
 concurrency:
   group: desktop-artifacts-main-${{ github.ref }}
   cancel-in-progress: true
@@ -94,36 +99,45 @@ jobs:
           Copy-Item $installer.FullName "dist/SlothClash-windows-amd64-installer.exe" -Force
 
       # --- SignPath code signing (Windows amd64) ---
-      # Gated on repo variable SIGNPATH_SIGNING_POLICY: empty = no signing (ship
-      # unsigned, default/safe). Set to "test-signing" to validate with the test
-      # cert, or "release-signing" once the production cert is imported. Flipping
-      # is a one-variable change, no code edit.
+      # Gated on repo variable SIGNPATH_SIGNING_POLICY (see the workflow env):
+      # empty = ship unsigned, "test-signing" = test cert, "release-signing" =
+      # production cert. Each release-signing request (one per arch) must be
+      # approved in SignPath within 5 hours or the release fails.
       - name: Upload unsigned installer for SignPath (amd64)
         id: unsigned_amd64
-        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        if: env.SIGNING_POLICY != ''
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-windows-amd64
           path: dist/SlothClash-windows-amd64-installer.exe
 
       - name: SignPath sign installer (amd64)
-        if: vars.SIGNPATH_SIGNING_POLICY != ''
-        uses: signpath/github-action-submit-signing-request@v1
+        if: env.SIGNING_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: '3717f257-09ac-492c-bc51-7ed0e5b47a01'
           project-slug: 'SlothClash'
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
           github-artifact-id: '${{ steps.unsigned_amd64.outputs.artifact-id }}'
           wait-for-completion: true
+          # release-signing waits for a manual approval in SignPath; the default is 10 min.
+          wait-for-completion-timeout-in-seconds: 18000
           output-artifact-directory: 'signed-amd64'
 
       - name: Replace installer with SIGNED build (amd64)
-        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        if: env.SIGNING_POLICY != ''
         shell: pwsh
         run: |
           $signed = Get-ChildItem -Recurse -Path signed-amd64 -Filter "*.exe" | Select-Object -First 1
           if (-not $signed) { throw "Signed installer not found under signed-amd64" }
+          $sig = Get-AuthenticodeSignature $signed.FullName
+          Write-Host "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if (-not $sig.SignerCertificate) { throw "SignPath returned an unsigned amd64 installer" }
+          # The test certificate is untrusted by design; the production one must validate.
+          if ($env:SIGNING_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            throw "amd64 signature is not valid: $($sig.StatusMessage)"
+          }
           Copy-Item $signed.FullName "dist/SlothClash-windows-amd64-installer.exe" -Force
           Write-Host "amd64 installer replaced with SignPath-signed build"
 
@@ -202,30 +216,39 @@ jobs:
       # only when the arm64 build/pack actually succeeded (it is best-effort).
       - name: Upload unsigned installer for SignPath (arm64)
         id: unsigned_arm64
-        if: steps.pack_windows_arm64.outcome == 'success' && vars.SIGNPATH_SIGNING_POLICY != ''
+        if: steps.pack_windows_arm64.outcome == 'success' && env.SIGNING_POLICY != ''
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-windows-arm64
           path: dist/SlothClash-windows-arm64-installer.exe
 
       - name: SignPath sign installer (arm64)
-        if: steps.pack_windows_arm64.outcome == 'success' && vars.SIGNPATH_SIGNING_POLICY != ''
-        uses: signpath/github-action-submit-signing-request@v1
+        if: steps.pack_windows_arm64.outcome == 'success' && env.SIGNING_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: '3717f257-09ac-492c-bc51-7ed0e5b47a01'
           project-slug: 'SlothClash'
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
           github-artifact-id: '${{ steps.unsigned_arm64.outputs.artifact-id }}'
           wait-for-completion: true
+          # release-signing waits for a manual approval in SignPath; the default is 10 min.
+          wait-for-completion-timeout-in-seconds: 18000
           output-artifact-directory: 'signed-arm64'
 
       - name: Replace installer with SIGNED build (arm64)
-        if: steps.pack_windows_arm64.outcome == 'success' && vars.SIGNPATH_SIGNING_POLICY != ''
+        if: steps.pack_windows_arm64.outcome == 'success' && env.SIGNING_POLICY != ''
         shell: pwsh
         run: |
           $signed = Get-ChildItem -Recurse -Path signed-arm64 -Filter "*.exe" | Select-Object -First 1
           if (-not $signed) { throw "Signed installer not found under signed-arm64" }
+          $sig = Get-AuthenticodeSignature $signed.FullName
+          Write-Host "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if (-not $sig.SignerCertificate) { throw "SignPath returned an unsigned arm64 installer" }
+          # The test certificate is untrusted by design; the production one must validate.
+          if ($env:SIGNING_POLICY -eq 'release-signing' -and $sig.Status -ne 'Valid') {
+            throw "arm64 signature is not valid: $($sig.StatusMessage)"
+          }
           Copy-Item $signed.FullName "dist/SlothClash-windows-arm64-installer.exe" -Force
           Write-Host "arm64 installer replaced with SignPath-signed build"
 
@@ -548,6 +571,7 @@ jobs:
           if [ ! -s RELEASE_NOTES.md ]; then
             echo "::warning::No Changelog section found for ${VER} — using auto-generated notes only."
           fi
+          printf '\n[Code signing policy](https://github.com/%s/blob/main/docs/CODE_SIGNING.md) · [Privacy policy](https://github.com/%s/blob/main/docs/PRIVACY.md)\n' "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" >> RELEASE_NOTES.md
           echo "----- RELEASE_NOTES.md -----"; cat RELEASE_NOTES.md
 
       - uses: softprops/action-gh-release@v2

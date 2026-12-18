@@ -25,10 +25,10 @@ SlothClash is a desktop proxy/VPN client (a Wails fork of clash-verge-rev) that 
 - **Dependency scanning in CI.** Every PR/push runs `govulncheck` (Go) and `pnpm audit` (frontend prod deps); the build fails on known-exploitable vulnerabilities (`.github/workflows/security-audit.yml`).
 - **Reproducible core provisioning.** The embedded mihomo core is pinned to an explicit version (not a moving `latest`), so a given commit always ships the same core.
 - **Privileged helper service.** A separate, open-source helper service (`sloth-clash-service`) manages the mihomo core and the TUN adapter. Installing it requires a one-time elevation (UAC / `sudo` / `pkexec`); it then lets the unprivileged app start/stop the core without further elevation. The service and its hardening are tracked in its own repository.
-- **Privacy.** No analytics/telemetry are sent to the SlothClash project. Subscription requests include client metadata headers (e.g. a hardware id) that the provider uses for rate-limiting/classification; the hardware-id header is **user-toggleable** in Settings.
+- **Privacy.** No analytics or telemetry. Every request the app makes, including the hardware ID sent to subscription providers and the IP lookups on the Home screen, is listed in the [privacy policy](./docs/PRIVACY.md).
 - **Open source.** Licensed GPL-3.0; the full source is auditable.
 
 ## Out of scope
 
-- **OS first-install trust** (Windows SmartScreen "unknown publisher" / macOS Gatekeeper) requires paid code-signing / notarization and is tracked separately. Until a code-signing certificate is in place, first-install users may see an OS warning and must choose "Run anyway" / right-click → Open. This does **not** affect update integrity, which is cryptographically verified as described above.
+- **OS first-install warnings.** Windows installers of releases after v0.12.0 are code-signed (see the [code signing policy](./docs/CODE_SIGNING.md)); SmartScreen may still warn while a new release builds reputation. macOS builds are not notarized, so Gatekeeper may require right-click → Open. Neither affects update integrity, which is verified as described above.
 - Vulnerabilities in upstream dependencies (mihomo, Wails, OS components) should be reported to their respective projects; if they affect SlothClash users, we'll help coordinate.

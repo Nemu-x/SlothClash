@@ -918,6 +918,21 @@ export function SettingsPage({
                 </div>
                 <div className="settingsToggleRow">
                   <div>
+                    <span>{t('settings.onlineLookups')}</span>
+                    <p className="small muted">
+                      {t('settings.onlineLookupsHint')}
+                    </p>
+                  </div>
+                  <SettingsSwitch
+                    checked={prefs.onlineLookups === true}
+                    label={t('settings.onlineLookups')}
+                    onToggle={() =>
+                      prefs.toggleOnlineLookups(prefs.onlineLookups !== true)
+                    }
+                  />
+                </div>
+                <div className="settingsToggleRow">
+                  <div>
                     <span>{t('settings.corpVpnToggle')}</span>
                     <p className="small muted">{t('settings.corpVpnHint')}</p>
                   </div>

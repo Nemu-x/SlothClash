@@ -104,6 +104,7 @@ func (a *App) startup(ctx context.Context) {
 	registerDarwinLifecycleApp(a)
 	installDockReopenHook()
 	loadDesktopPrefs()
+	applyInstallerLookupsChoice(installerLookupsChoice())
 	// Close-to-tray must be right before the frontend has had a chance to push
 	// it (the first window close can happen while the webview is still loading).
 	a.mu.Lock()

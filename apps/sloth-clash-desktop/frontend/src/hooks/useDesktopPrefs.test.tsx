@@ -261,6 +261,36 @@ describe('useDesktopPrefs: optimistic toggles', () => {
     })
   })
 
+  it('online lookups are unknown until prefs.json is loaded', async () => {
+    stubMount()
+    expect(setup().result.current.onlineLookups).toBeNull()
+  })
+
+  it.each([
+    [undefined, true],
+    [false, false],
+  ])('online lookups: saved %s loads as %s', async (saved, want) => {
+    const { result } = await setupLoaded({
+      ...SAVED_PREFS,
+      privacy: { onlineLookupsEnabled: saved },
+    })
+    expect(result.current.onlineLookups).toBe(want)
+  })
+
+  it('toggleOnlineLookups rolls back on failure', async () => {
+    const { result, deps } = await setupLoaded()
+    wailsApp.stub('SetOnlineLookupsEnabled', () =>
+      Promise.reject(new Error('nope')),
+    )
+    act(() => result.current.toggleOnlineLookups(false))
+    expect(result.current.onlineLookups).toBe(false)
+    await waitFor(() => expect(result.current.onlineLookups).toBe(true))
+    expect(deps.pushToast).toHaveBeenCalledWith({
+      kind: 'error',
+      message: 'Error: nope',
+    })
+  })
+
   it('toggleCorpVpn adopts the backend echo', async () => {
     const { result } = await setupLoaded()
     // The echo differs from the optimistic value, so adopting it is visible.

@@ -16,6 +16,7 @@ import {
   SetExperimentalSettings,
   SetHwidEnabled,
   SetLaunchOnStartupPreference,
+  SetOnlineLookupsEnabled,
   SetTraySettings,
   SetUISettings,
 } from '../api/prefs'
@@ -75,6 +76,9 @@ export type DesktopPrefs = {
   hwidEnabled: boolean
   hwidSaving: boolean
   toggleHwid: (next: boolean) => void
+  /** null until prefs.json is loaded. */
+  onlineLookups: boolean | null
+  toggleOnlineLookups: (next: boolean) => void
   appUpdateEnabled: boolean
   toggleAppUpdate: (next: boolean) => void
   corpVpnEnabled: boolean
@@ -130,6 +134,7 @@ export function useDesktopPrefs({
   // Experimental: Corporate VPN (OpenConnect) tab is opt-in, hidden by default.
   const [corpVpnEnabled, setCorpVpnEnabled] = useState<boolean>(false)
   const [hwidSaving, setHwidSaving] = useState(false)
+  const [onlineLookups, setOnlineLookups] = useState<boolean | null>(null)
   // Tray icon look, backend-owned (prefs.json): '' = platform default,
   // 'colorful' | 'mono'. The native tray reads it directly; we only mirror it.
   const [trayIconStyle, setTrayIconStyle] = useState<string>('')
@@ -196,6 +201,8 @@ export function useDesktopPrefs({
         // toggle off.
         const rawHwid = prefs?.privacy?.hwidEnabled
         setHwidEnabled(rawHwid === false ? false : true)
+        // *bool as well: undefined/null → default on.
+        setOnlineLookups(prefs?.privacy?.onlineLookupsEnabled !== false)
         setTrayIconStyle(String((prefs as any)?.tray?.iconStyle ?? ''))
         // AppUpdate.autoCheckEnabled is *bool too: undefined/null → default on.
         const rawAppUpd = (prefs as any)?.appUpdate?.autoCheckEnabled
@@ -422,6 +429,19 @@ export function useDesktopPrefs({
       .finally(() => setHwidSaving(false))
   }
 
+  const toggleOnlineLookups = (next: boolean) => {
+    const prev = onlineLookups
+    setOnlineLookups(next)
+    void SetOnlineLookupsEnabled(next)
+      .then((prefs) =>
+        setOnlineLookups(prefs?.privacy?.onlineLookupsEnabled !== false),
+      )
+      .catch((e) => {
+        setOnlineLookups(prev)
+        pushToast({ kind: 'error', message: String(e) })
+      })
+  }
+
   const toggleAppUpdate = (next: boolean) => {
     setAppUpdateEnabled(next)
     void SetAppAutoUpdateEnabled(next)
@@ -470,6 +490,8 @@ export function useDesktopPrefs({
     hwidEnabled,
     hwidSaving,
     toggleHwid,
+    onlineLookups,
+    toggleOnlineLookups,
     appUpdateEnabled,
     toggleAppUpdate,
     corpVpnEnabled,

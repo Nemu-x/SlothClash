@@ -1,0 +1,24 @@
+Sloth Clash has no accounts, analytics, telemetry or advertising. Your profiles, settings and logs stay on this computer.
+
+The app does make network requests. Any server it contacts sees the IP address the request comes from.
+
+SUBSCRIPTION PROVIDER (the address you enter)
+App and core version, operating system and its version, device model and a hardware ID. Sending the hardware ID can be turned off: Advanced > Device identity.
+
+EXIT IP AND COUNTRY FLAGS
+While connected, the app asks api.ipify.org for your IP address and ipwho.is for its country. Flag images come from flagcdn.com. In Rule mode these services can see your real IP address. You can turn this off on one of the next pages or later in Settings.
+
+UPDATES
+GitHub receives the app version. Automatic update checks can be turned off in Settings.
+
+CONNECTION CHECKS
+Latency and availability tests request test pages such as cp.cloudflare.com. If you enable Desync or the corporate VPN, the app also contacts the services you choose.
+
+TRAFFIC AND DNS
+Your traffic goes through the servers in your profile, which are run by your provider. If the profile sets no DNS servers, public ones such as 1.1.1.1 and 8.8.8.8 are used.
+
+THIS INSTALLER
+Downloads the Microsoft Visual C++ and WebView2 runtimes from Microsoft if they are missing.
+
+Full privacy policy:
+https://github.com/Nemu-x/SlothClash/blob/main/docs/PRIVACY.md

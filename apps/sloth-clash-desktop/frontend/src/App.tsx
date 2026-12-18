@@ -73,6 +73,7 @@ import { useConnectivityChecks } from './hooks/useConnectivityChecks'
 import { useDesktopPrefs } from './hooks/useDesktopPrefs'
 import { useDesyncModal } from './hooks/useDesyncModal'
 import { useHomeViewModel } from './hooks/useHomeViewModel'
+import { OnlineLookupsContext } from './hooks/useOnlineLookups'
 import { useProfileModals } from './hooks/useProfileModals'
 import { useProxyDelay } from './hooks/useProxyDelay'
 import { useRulesView } from './hooks/useRulesView'
@@ -1111,7 +1112,7 @@ function App() {
   // (useRulesOverview, useConnectionsOverview, useServiceLog) — they fetch on
   // mount and refetch on the same screen-change semantics via their `enabled`.
 
-  return (
+  const shell = (
     <div
       className={`shell ${navCollapsed ? 'navCollapsed' : ''}`}
       ref={shellRef}
@@ -1594,6 +1595,12 @@ function App() {
 
       <ToastHub toasts={toasts} onDismiss={dismissToast} />
     </div>
+  )
+
+  return (
+    <OnlineLookupsContext value={prefs.onlineLookups}>
+      {shell}
+    </OnlineLookupsContext>
   )
 }
 

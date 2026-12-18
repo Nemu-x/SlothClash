@@ -81,7 +81,8 @@ GitHub Actions: `.github/workflows/desktop-artifacts.yml` — матрица п�
 
 ## Политика подписи кода (Code signing policy)
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+| <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=96" width="48" alt="SignPath" /></a> | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). |
+| --- | --- |
 
 Подписываются установщики для Windows в релизах после v0.12.0. Подробнее (на английском): [политика подписи](./CODE_SIGNING.md) · [политика приватности](./PRIVACY.md).
 
@@ -107,6 +108,7 @@ Sloth Clash бесплатен и распространяется под **GPL-
 - **База (откуда выросла концепция GUI):** [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) — Clash Verge Rev (Tauri); в этом репозитории продукт перенесён на **Wails + Go**.
 - **Ядро прокси (Clash Meta):** [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo).
 - **Десктопная оболочка:** [Wails](https://github.com/wailsapp/wails).
+- **Подпись кода для Windows:** бесплатно предоставляет [SignPath.io](https://about.signpath.io), сертификат — [SignPath Foundation](https://signpath.org).
 
 Также: [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge) (оригинальный Clash Verge) и экосистема Clash.
 

@@ -81,7 +81,8 @@ GitHub Actions：`.github/workflows/desktop-artifacts.yml` — 标签 `v*` 或�
 
 ## 代码签名政策 (Code signing policy)
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+| <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=96" width="48" alt="SignPath" /></a> | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). |
+| --- | --- |
 
 适用于 v0.12.0 之后版本的 Windows 安装程序。详情（英文）：[代码签名政策](./CODE_SIGNING.md) · [隐私政策](./PRIVACY.md)。
 
@@ -107,6 +108,7 @@ Sloth Clash 免费且遵循 **GPL-3.0**。如果它对你有帮助，加密货�
 - **基础（上游 GUI 渊源）：** [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev)（Clash Verge Rev，Tauri）；本仓库用 **Wails + Go** 重新实现产品方向。
 - **代理内核（Clash Meta）：** [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)。
 - **桌面壳：** [Wails](https://github.com/wailsapp/wails)。
+- **Windows 代码签名：** 由 [SignPath.io](https://about.signpath.io) 免费提供，证书由 [SignPath Foundation](https://signpath.org) 颁发。
 
 另：[zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge)（原版 Clash Verge）及 Clash 生态。
 

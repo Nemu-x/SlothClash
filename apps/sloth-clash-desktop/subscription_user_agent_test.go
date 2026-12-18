@@ -101,6 +101,8 @@ func TestSubscriptionUserAgentCurrentHasNoFeatureComment(t *testing.T) {
 	}
 }
 
+var legacyAppTokenRe = regexp.MustCompile(`SlothClash/1\.0(?:[^.\d]|$)`)
+
 func TestSubscriptionProbeUserAgentsStartWithTheRealOne(t *testing.T) {
 	list := subscriptionProbeUserAgents()
 	if len(list) < 2 {
@@ -110,7 +112,8 @@ func TestSubscriptionProbeUserAgentsStartWithTheRealOne(t *testing.T) {
 		t.Fatalf("first probe UA must be the real one: %q", list[0])
 	}
 	for _, ua := range list {
-		if strings.Contains(ua, "SlothClash/1.0") {
+		// The old literal, not a real 1.0.x version.
+		if legacyAppTokenRe.MatchString(ua) {
 			t.Fatalf("hard-coded SlothClash/1.0 must be gone: %q", ua)
 		}
 	}

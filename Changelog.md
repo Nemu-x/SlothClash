@@ -1,3 +1,27 @@
+## Sloth Clash desktop `1.0.0` — 2026-12-19
+
+### English
+
+**🔏 The Windows installer is now signed**
+- The x64 and ARM64 installers carry a digital signature from SignPath Foundation, so Windows shows a verified publisher instead of "Unknown publisher". SmartScreen may still warn for a while after a new release.
+- Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](https://github.com/Nemu-x/SlothClash/blob/main/docs/CODE_SIGNING.md).
+
+**🔒 Privacy**
+- New switch in Settings: **Show exit IP and country flags**. When it is off, the app makes no requests to ipify.org, ipwho.is or flagcdn.com. It is on by default, as before.
+- The Windows installer shows what the app sends and to whom, and offers the same choice. Upgrades remember it.
+- A [privacy policy](https://github.com/Nemu-x/SlothClash/blob/main/docs/PRIVACY.md) lists the requests the app makes and how to turn them off where that is possible.
+
+### Русский
+
+**🔏 Установщик для Windows теперь подписан**
+- Установщики x64 и ARM64 имеют цифровую подпись SignPath Foundation, и Windows показывает проверенного издателя вместо «Неизвестный издатель». SmartScreen ещё какое-то время может предупреждать после выхода новой версии.
+- Подпись кода бесплатно предоставляет [SignPath.io](https://about.signpath.io), сертификат — [SignPath Foundation](https://signpath.org). Подробнее в [политике подписи](https://github.com/Nemu-x/SlothClash/blob/main/docs/CODE_SIGNING.md) (на английском).
+
+**🔒 Приватность**
+- Новый переключатель в Настройках: **Показывать IP выхода и флаги стран**. Если он выключен, приложение не обращается к ipify.org, ipwho.is и flagcdn.com. По умолчанию включён, как и раньше.
+- Установщик для Windows показывает, что и кому отправляет приложение, и предлагает тот же выбор. При обновлении он сохраняется.
+- [Политика конфиденциальности](https://github.com/Nemu-x/SlothClash/blob/main/docs/PRIVACY.md) (на английском) перечисляет запросы приложения и способы отключить их там, где это возможно.
+
 ## Sloth Clash desktop `0.12.0` — 2026-12-13
 
 > ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.

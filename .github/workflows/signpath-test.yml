@@ -41,7 +41,7 @@ jobs:
           path: build/slothclash-signtest.exe
 
       - name: Submit to SignPath (test-signing)
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: '3717f257-09ac-492c-bc51-7ed0e5b47a01'

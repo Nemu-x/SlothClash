@@ -107,6 +107,16 @@ Sloth Clash ships **fail-closed, cryptographically verified updates**: the in-ap
 
 To report a vulnerability, see [SECURITY.md](./SECURITY.md) (use GitHub private vulnerability reporting — please don't open public issues for security bugs).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+This applies to the Windows installers of releases after v0.12.0.
+
+- Committers and reviewers: [Nemu-x](https://github.com/Nemu-x)
+- Approvers: [Nemu-x](https://github.com/Nemu-x)
+- [Full code signing policy](./docs/CODE_SIGNING.md) · [Privacy policy](./docs/PRIVACY.md)
+
 ## Contributing
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md).

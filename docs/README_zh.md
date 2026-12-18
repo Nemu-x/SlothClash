@@ -79,6 +79,12 @@ pnpm run wails:dev
 
 GitHub Actions：`.github/workflows/desktop-artifacts.yml` — 标签 `v*` 或手动触发。
 
+## 代码签名政策 (Code signing policy)
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+适用于 v0.12.0 之后版本的 Windows 安装程序。详情（英文）：[代码签名政策](./CODE_SIGNING.md) · [隐私政策](./PRIVACY.md)。
+
 ## 贡献
 
 见 [CONTRIBUTING.md](../CONTRIBUTING.md)。

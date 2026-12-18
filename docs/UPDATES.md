@@ -97,8 +97,7 @@ regardless.
 
 ## Out of scope: OS install-trust
 
-Authenticode (Windows SmartScreen "unknown publisher") and Apple notarization
-(macOS Gatekeeper) require paid certificates and only affect **first-install**
-UX, not update integrity. They are tracked separately (see SignPath application).
-Until then, first-install users may see an OS warning and must choose
-"Run anyway" / right-click → Open.
+Authenticode (Windows SmartScreen) and Apple notarization (macOS Gatekeeper)
+only affect **first-install** UX, not update integrity. Windows installers of
+releases after v0.12.0 are signed, see [CODE_SIGNING.md](./CODE_SIGNING.md).
+macOS builds are not notarized.

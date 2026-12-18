@@ -79,6 +79,12 @@ pnpm run wails:dev
 
 GitHub Actions: `.github/workflows/desktop-artifacts.yml` — матрица по тегу `v*` или ручной запуск.
 
+## Политика подписи кода (Code signing policy)
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Подписываются установщики для Windows в релизах после v0.12.0. Подробнее (на английском): [политика подписи](./CODE_SIGNING.md) · [политика приватности](./PRIVACY.md).
+
 ## Участие
 
 См. [CONTRIBUTING.md](../CONTRIBUTING.md).

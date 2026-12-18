@@ -13,6 +13,7 @@ export {
   SetExperimentalSettings,
   SetHwidEnabled,
   SetLaunchOnStartupPreference,
+  SetOnlineLookupsEnabled,
   SetTraySettings,
   SetUISettings,
   SetUiLanguage,

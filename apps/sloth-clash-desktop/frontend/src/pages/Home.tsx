@@ -5,6 +5,7 @@ import { CopyTunDiagnostics } from '../api/diagnostics'
 import type { main } from '../api/models'
 import { FlagMark } from '../components/FlagMark'
 import type { HomeViewModel } from '../hooks/useHomeViewModel'
+import { useOnlineLookups } from '../hooks/useOnlineLookups'
 import type { DesyncTone } from '../utils/desyncStatus'
 import { formatSpeedKbps } from '../utils/format'
 import {
@@ -124,6 +125,7 @@ export function HomePage({
   onToggleActiveNodeOpen: () => void
 }) {
   const { t } = useTranslation()
+  const lookupsOff = useOnlineLookups() === false
   const {
     activeProfile,
     isDesyncOnly,
@@ -775,7 +777,9 @@ export function HomePage({
                   …
                 </span>
               ) : (
-                <span className="muted">—</span>
+                <span className="muted">
+                  {lookupsOff ? t('ui.home.lookupsOff') : '—'}
+                </span>
               )}
             </div>
           </div>
@@ -812,7 +816,9 @@ export function HomePage({
                       …
                     </span>
                   ) : (
-                    <span className="muted">—</span>
+                    <span className="muted">
+                      {lookupsOff ? t('ui.home.lookupsOff') : '—'}
+                    </span>
                   )
                 ) : (
                   <span className="muted">—</span>

@@ -34,6 +34,7 @@ VIAddVersionKey "ProductName"     "SlothClash"
 ManifestDPIAware true
 
 !include "MUI.nsh"
+!include "Sections.nsh"
 
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
@@ -52,6 +53,14 @@ ManifestDPIAware true
 !insertmacro MUI_RESERVEFILE_LANGDLL
 
 !insertmacro MUI_PAGE_WELCOME
+# Privacy policy, shown for information: the button continues, it is not a
+# licence agreement.
+!define MUI_PAGE_HEADER_TEXT "$(SL_PRIVACY_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(SL_PRIVACY_SUBTITLE)"
+!define MUI_LICENSEPAGE_TEXT_TOP " "
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "$(SL_PRIVACY_BOTTOM)"
+!define MUI_LICENSEPAGE_BUTTON "$(SL_PRIVACY_NEXT)"
+!insertmacro MUI_PAGE_LICENSE "$(SL_PRIVACY_TEXT)"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -65,6 +74,24 @@ ManifestDPIAware true
 !insertmacro MUI_LANGUAGE "Russian"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+LicenseLangString SL_PRIVACY_TEXT ${LANG_ENGLISH} "privacy_en.txt"
+LicenseLangString SL_PRIVACY_TEXT ${LANG_RUSSIAN} "privacy_ru.txt"
+LicenseLangString SL_PRIVACY_TEXT ${LANG_SIMPCHINESE} "privacy_zh.txt"
+LangString SL_PRIVACY_TITLE ${LANG_ENGLISH} "Privacy"
+LangString SL_PRIVACY_TITLE ${LANG_RUSSIAN} "Конфиденциальность"
+LangString SL_PRIVACY_TITLE ${LANG_SIMPCHINESE} "隐私"
+LangString SL_PRIVACY_SUBTITLE ${LANG_ENGLISH} "What Sloth Clash sends and to whom"
+LangString SL_PRIVACY_SUBTITLE ${LANG_RUSSIAN} "Что и кому отправляет Sloth Clash"
+LangString SL_PRIVACY_SUBTITLE ${LANG_SIMPCHINESE} "Sloth Clash 发送哪些数据以及发送给谁"
+LangString SL_PRIVACY_BOTTOM ${LANG_ENGLISH} "You can turn off the exit IP and flag lookups in the next steps or later in Settings."
+LangString SL_PRIVACY_BOTTOM ${LANG_RUSSIAN} "Запросы IP и флагов можно отключить на следующих шагах или позже в Настройках."
+LangString SL_PRIVACY_BOTTOM ${LANG_SIMPCHINESE} "您可以在后续步骤中或稍后在设置中关闭出口 IP 和国旗查询。"
+LangString SL_PRIVACY_NEXT ${LANG_ENGLISH} "&Next >"
+LangString SL_PRIVACY_NEXT ${LANG_RUSSIAN} "&Далее >"
+LangString SL_PRIVACY_NEXT ${LANG_SIMPCHINESE} "下一步(&N) >"
+LangString SL_ONLINE_LOOKUPS ${LANG_ENGLISH} "Show exit IP and country flags (online lookups)"
+LangString SL_ONLINE_LOOKUPS ${LANG_RUSSIAN} "Показывать IP выхода и флаги (запросы в интернет)"
+LangString SL_ONLINE_LOOKUPS ${LANG_SIMPCHINESE} "显示出口 IP 和国旗（在线查询）"
 LangString SL_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Desktop shortcut"
 LangString SL_DESKTOP_SHORTCUT ${LANG_RUSSIAN} "Ярлык на рабочем столе"
 LangString SL_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "桌面快捷方式"
@@ -83,6 +110,9 @@ LangString SL_VCREDIST_INSTALLING ${LANG_SIMPCHINESE} "正在安装所需运行�
 LangString SL_VCREDIST_DOWNLOAD_FAIL ${LANG_ENGLISH} "Could not download Visual C++ 2015-2022 Redistributable. The app may fail to start. Install it manually from https://aka.ms/vs/17/release/vc_redist.x64.exe"
 LangString SL_VCREDIST_DOWNLOAD_FAIL ${LANG_RUSSIAN} "Не удалось скачать Visual C++ 2015-2022 Redistributable. Без него приложение может не запуститься. Установите вручную: https://aka.ms/vs/17/release/vc_redist.x64.exe"
 LangString SL_VCREDIST_DOWNLOAD_FAIL ${LANG_SIMPCHINESE} "无法下载 Visual C++ 2015-2022 Redistributable，应用可能无法启动。请手动安装: https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+# Read by the app at start (privacy_lookups_windows.go).
+!define SL_SETTINGS_KEY "Software\Nemu-x\SlothClash"
 
 Name "${INFO_PRODUCTNAME}"
 OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
@@ -142,12 +172,6 @@ sloth_vcredist_dl_fail:
 sloth_vcredist_ok:
     SetDetailsPrint both
 !macroend
-
-Function .onInit
-  SetShellVarContext current
-  !insertmacro MUI_LANGDLL_DISPLAY
-  !insertmacro wails.checkArchitecture
-FunctionEnd
 
 Function LaunchAppAsShellUser
   ; Start via Explorer so first launch uses the interactive shell user context
@@ -241,12 +265,37 @@ Section "${INFO_PRODUCTNAME}" SecApp
     !insertmacro wails.associateCustomProtocols
 
     !insertmacro wails.writeUninstaller
+
+    ; Off unless the next section, when ticked, turns it on.
+    SetRegView 64
+    WriteRegDWORD HKLM "${SL_SETTINGS_KEY}" "OnlineLookups" 0
+SectionEnd
+
+; On by default; .onInit unticks it when the previous install had it off.
+Section "$(SL_ONLINE_LOOKUPS)" SecLookups
+    SetRegView 64
+    WriteRegDWORD HKLM "${SL_SETTINGS_KEY}" "OnlineLookups" 1
 SectionEnd
 
 ; Optional: user opts in on the Components page (unchecked by default).
 Section /o "$(SL_DESKTOP_SHORTCUT)" SecDesktop
     CreateShortcut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 SectionEnd
+
+; After the sections: ${SecLookups} exists only from its Section on.
+Function .onInit
+  SetShellVarContext current
+  !insertmacro MUI_LANGDLL_DISPLAY
+  !insertmacro wails.checkArchitecture
+
+  SetRegView 64
+  ClearErrors
+  ReadRegDWORD $0 HKLM "${SL_SETTINGS_KEY}" "OnlineLookups"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == 0
+    !insertmacro UnselectSection ${SecLookups}
+  ${EndIf}
+FunctionEnd
 
 Section "un.$(SL_UNINSTALL_CORE)" SecUnApp
     SectionIn RO
@@ -281,6 +330,7 @@ Section "un.$(SL_UNINSTALL_CORE)" SecUnApp
     !insertmacro wails.unassociateCustomProtocols
 
     !insertmacro wails.deleteUninstaller
+    DeleteRegKey HKLM "${SL_SETTINGS_KEY}"
 SectionEnd
 
 Section /o "un.$(SL_UNINSTALL_DATA)" SecUnData

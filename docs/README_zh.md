@@ -81,7 +81,8 @@ GitHub Actions：`.github/workflows/desktop-artifacts.yml` — 标签 `v*` 或�
 
 ## 代码签名政策 (Code signing policy)
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+| <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=96" width="48" alt="SignPath" /></a> | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). |
+| --- | --- |
 
 适用于 v0.12.0 之后版本的 Windows 安装程序。详情（英文）：[代码签名政策](./CODE_SIGNING.md) · [隐私政策](./PRIVACY.md)。
 

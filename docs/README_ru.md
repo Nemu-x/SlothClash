@@ -81,7 +81,8 @@ GitHub Actions: `.github/workflows/desktop-artifacts.yml` — матрица п�
 
 ## Политика подписи кода (Code signing policy)
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+| <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=96" width="48" alt="SignPath" /></a> | Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). |
+| --- | --- |
 
 Подписываются установщики для Windows в релизах после v0.12.0. Подробнее (на английском): [политика подписи](./CODE_SIGNING.md) · [политика приватности](./PRIVACY.md).
 

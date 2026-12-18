@@ -107,6 +107,7 @@ Sloth Clash 免费且遵循 **GPL-3.0**。如果它对你有帮助，加密货�
 - **基础（上游 GUI 渊源）：** [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev)（Clash Verge Rev，Tauri）；本仓库用 **Wails + Go** 重新实现产品方向。
 - **代理内核（Clash Meta）：** [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)。
 - **桌面壳：** [Wails](https://github.com/wailsapp/wails)。
+- **Windows 代码签名：** 由 [SignPath.io](https://about.signpath.io) 免费提供，证书由 [SignPath Foundation](https://signpath.org) 颁发。
 
 另：[zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge)（原版 Clash Verge）及 Clash 生态。
 

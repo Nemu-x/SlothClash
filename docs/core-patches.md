@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.36 + 48 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 49 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -1201,6 +1201,28 @@ covers the transfer; a cancelled check records nothing. The feature token is `tr
 
 The option comes from Rerowros/veles (`02c91175`), the engine is this series' own. Tests:
 `adapter/outboundgroup`, `hub/route`. mihomo: none claimed.
+
+### 0050 Providers: `fallback-urls`
+
+An `http` proxy or rule provider may list addresses to try in order after `url`:
+
+```yaml
+rule-providers:
+  ru: { type: http, behavior: domain, format: mrs, url: https://a.example/ru.mrs, fallback-urls: [https://b.example/ru.mrs] }
+```
+
+A request error, a status other than 2xx and 304, and a body that breaks off or is empty move on to
+the next address. `header`, `proxy` and `size-limit` apply to each of them (so a token in `header`
+goes to every address), the ETag is kept per address, a 304 is an answer. When none answers, the
+provider keeps the data and the file it has and is read again on its normal schedule. At most 8
+addresses, `http`/`https` only; each has the usual timeout and all together get three of them,
+because providers are read while a config is applied. The provider API shows `lastUrl` without its
+query. Not to be confused with a `fallback` group or a health check `url`. The feature token is
+`provider-fallback`.
+
+Ported from Prizrak-Core `63de05b7` and `e10c5622` (legiz-ru); the limits and the empty body are
+this series'. Tests: `component/resource`, `adapter/provider`, `rules/provider`. mihomo: none
+claimed.
 
 ### What else Rerowros/veles changes
 

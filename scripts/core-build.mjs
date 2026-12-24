@@ -111,6 +111,7 @@ export const FEATURE_ORDER = [
   'fingerprint-policy',
   'failed-connections',
   'transfer-check',
+  'provider-fallback',
 ]
 
 /** The feature tokens of the manifest's series, in FEATURE_ORDER. */

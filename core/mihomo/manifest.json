@@ -209,6 +209,11 @@
       "file": "0049-transfer-health-check.patch",
       "sha256": "fdc62e9d99d80b7207f075a92cf68c8e088566aee6af637b047f8eead0d3a15f",
       "feature": "transfer-check"
+    },
+    {
+      "file": "0050-provider-fallback-urls.patch",
+      "sha256": "3d0d98615c4d333cf20edada3a868e5087eadf8bb17dd03dd1c79f534d0e5307",
+      "feature": "provider-fallback"
     }
   ],
   "assets": {

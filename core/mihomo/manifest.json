@@ -226,6 +226,10 @@
     {
       "file": "0053-download-error-redaction.patch",
       "sha256": "0112e50ec210b48fa69b560549bf0f6b574007f800cab7611330b20d4a7fa133"
+    },
+    {
+      "file": "0054-desync-v0.3.0.patch",
+      "sha256": "937de63575f5b1d525fd3bbcc8dd33a7672a56dc12055088dc91e594f16c336a"
     }
   ],
   "assets": {

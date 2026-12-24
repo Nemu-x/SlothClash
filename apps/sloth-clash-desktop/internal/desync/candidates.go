@@ -1,6 +1,7 @@
 package desync
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 )
 
 // Platform is what the desync library implements on this OS. The app pins the
-// library version core patch 0023 pins, so a candidate generated from these
+// library version core patch 0054 pins, so a candidate generated from these
 // capabilities is one the core accepts: a method the OS lacks is never
 // written, since the core rejects the whole config with it.
 var Platform = dlib.PlatformCapabilities()
@@ -197,6 +198,9 @@ func addTCPOptions(p map[string]any, o dlib.Options) {
 	if o.SplitDelay > 0 {
 		p["split-delay"] = int(o.SplitDelay.Milliseconds())
 	}
+	if o.RecordVersion != 0 {
+		p["record-version"] = fmt.Sprintf("%#04x", o.RecordVersion)
+	}
 	if o.SplitWait != dlib.SplitWaitNone {
 		p["split-wait"] = o.SplitWait.String()
 	}
@@ -244,6 +248,9 @@ func addTCPOptions(p map[string]any, o dlib.Options) {
 		}
 		if f.Timeout > 0 {
 			fake["timeout"] = int(f.Timeout.Milliseconds())
+		}
+		if f.Hold > 0 {
+			fake["hold"] = int(f.Hold.Milliseconds())
 		}
 		if len(f.SNI) > 0 {
 			sni := make([]any, len(f.SNI))

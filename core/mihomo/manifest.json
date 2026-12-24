@@ -1,8 +1,8 @@
 {
   "$comment": "Patched mihomo core shipped by SlothClash: upstream tag + core/patches/mihomo, built by scripts/core-build.mjs in every release run (desktop-artifacts.yml -> core-build.yml). See docs/core-patches.md. Bump: edit tag/commit (and patch hashes), open a PR; the Core build workflow must pass. A patch's optional feature is a capability token of the built series (scripts/core-build.mjs FEATURE_ORDER) the app checks before using that capability. citrusCompat is the latest Citrus release tag whose client surface the compat suite covers; the subscription User-Agent advertises it as citrus/<tag>. Bump it together with a Citrus release sync.",
   "upstream": "https://github.com/MetaCubeX/mihomo",
-  "tag": "v1.19.35",
-  "commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+  "tag": "v1.19.36",
+  "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
   "citrusCompat": "v1.0.0-beta.3",
   "patches": [
     {
@@ -33,7 +33,7 @@
     },
     {
       "file": "0007-reality-mldsa65-verify.patch",
-      "sha256": "a0f5a28c79d91381eb4d5a2c1cdcab4ef9d1446405d6b7896ddeab05f1958b9f",
+      "sha256": "35ae284a8203eec5bf155e2e79469bb158dc35c2c9c865304760ad392d7e513c",
       "feature": "mldsa65"
     },
     {
@@ -169,7 +169,7 @@
     },
     {
       "file": "0040-listener-close-races.patch",
-      "sha256": "0525f2d6c077618ce24f225fb25631eba2261afcf0cc5cd084fe2442a1b3ef53"
+      "sha256": "0b8262462104024e4f86823ffc086dea90717030988b8836479f184cb7f51899"
     },
     {
       "file": "0041-reality-default-fingerprint.patch",

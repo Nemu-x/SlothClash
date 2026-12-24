@@ -317,7 +317,7 @@ index 00000000..497c8db4
 +	}
 +}
 diff --git a/go.mod b/go.mod
-index 661c0bdf..24c0c29d 100644
+index fe47aead..09d1d084 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -29,6 +29,7 @@ require (
@@ -326,13 +326,13 @@ index 661c0bdf..24c0c29d 100644
  	github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9
 +	github.com/metacubex/mldsa v0.1.1
  	github.com/metacubex/mlkem v0.1.0
+ 	github.com/metacubex/naiveproxy-go v0.0.0-20261223031852-b6ff08cb6b1f
  	github.com/metacubex/quic-go v0.61.1-0.20260727080200-2548683b76f4
- 	github.com/metacubex/randv2 v0.2.0
 diff --git a/go.sum b/go.sum
-index e42e954f..22175a67 100644
+index 236e3ae9..b01cfd8b 100644
 --- a/go.sum
 +++ b/go.sum
-@@ -137,6 +137,8 @@ github.com/metacubex/mhurl v0.1.0 h1:ZdW4Zxe3j3uJ89gNytOazHu6kbHn5owutN/VfXOI8GE
+@@ -148,6 +148,8 @@ github.com/metacubex/mhurl v0.1.0 h1:ZdW4Zxe3j3uJ89gNytOazHu6kbHn5owutN/VfXOI8GE
  github.com/metacubex/mhurl v0.1.0/go.mod h1:2qpQImCbXoUs6GwJrjuEXKelPyoimsIXr07eNKZdS00=
  github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9 h1:/uFijgwBH3L7m/Ztfd+XpQjMmYgN74FjNTxperKhtdQ=
  github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9/go.mod h1:+bbwALZI0pbi2auSG5A3ptdpV2DZ2eLObziXo+P7oj0=
@@ -340,4 +340,4 @@ index e42e954f..22175a67 100644
 +github.com/metacubex/mldsa v0.1.1/go.mod h1:RY6NOdBYmQ17ZRAn5TgXtJCTmuaI3oYdU+XicSGO8Lg=
  github.com/metacubex/mlkem v0.1.0 h1:wFClitonSFcmipzzQvax75beLQU+D7JuC+VK1RzSL8I=
  github.com/metacubex/mlkem v0.1.0/go.mod h1:amhaXZVeYNShuy9BILcR7P0gbeo/QLZsnqCdL8U2PDQ=
- github.com/metacubex/nftables v0.0.0-20260426003805-208c2c1ba2cb h1:wk6mHYPURSUvWcUv72gNP79oiylFsscBSDPJ6ieV6Iw=
+ github.com/metacubex/naiveproxy-go v0.0.0-20261223031852-b6ff08cb6b1f h1:fXUh1r7F5fVrORUSgWqytHOOowb4viQbTGAdvmtRyM8=

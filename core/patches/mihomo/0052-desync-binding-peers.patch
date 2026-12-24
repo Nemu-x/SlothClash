@@ -1,0 +1,1343 @@
+SlothClash core patch 0052: the shared Desync voice socket serves its call only.
+
+0021 keeps one local UDP port for a voice call. It also put other traffic of
+the same client socket on that port and refused packets it could not place.
+A packet to another peer, one that is not voice, and one over the binding's
+limits now get a socket of their own, as without the binding; a new SSRC keeps
+the port of the call. The probe gains ownSockets and fallbacks.
+
+The profile probe of 0022 resolved an address by itself. It now goes through
+`hosts` and dials a UDP peer like a live connection.
+
+Ported from getmikan/Citrus#239 (2d33a5d1); the hosts part follows 2a564b1b.
+
+Tests: adapter/outbound (peers, limits, SSRC change), hub/route.
+
+diff --git a/adapter/outbound/direct.go b/adapter/outbound/direct.go
+index 475fb895..e4818855 100644
+--- a/adapter/outbound/direct.go
++++ b/adapter/outbound/direct.go
+@@ -86,33 +86,64 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+ 	}
+ 	if d.desyncBindings != nil {
+ 		if owner, ok := d.bindingOwner(metadata); ok {
+-			if err := ctx.Err(); err != nil {
+-				return nil, err
+-			}
+-			target, opts := metadata.AddrPort(), d.DialOptions()
+-			if owner.iface != "" {
+-				opts = append(opts, dialer.WithInterface(owner.iface))
+-			}
+-			pc, err := d.desyncBindings.newSession(owner, func(ctx context.Context) (net.PacketConn, error) {
+-				native, err := dialer.NewDialer(opts...).ListenPacket(ctx, "udp4", "", target)
+-				if err != nil {
+-					return nil, err
+-				}
+-				wrapped, err := desync.WrapPacketConn(native, *d.desyncUDP)
+-				if err != nil {
+-					_ = native.Close()
+-					return nil, err
+-				}
+-				// Register the real socket with loopback detection, not the
+-				// unbound logical association's placeholder local address.
+-				return d.loopBack.NewPacketConn(NewPacketConn(&directDesyncPacketConn{PacketConn: wrapped}, d)), nil
+-			})
+-			if err != nil {
+-				return nil, err
++			pc, err := d.listenBound(ctx, metadata, owner)
++			if !errors.Is(err, errDesyncBindingLimit) {
++				return pc, err
+ 			}
+-			return NewPacketConn(&observedDesyncPacketConn{PacketConn: pc, activity: d.desyncActivity}, d), nil
++			// too many sessions to track: this one gets an ordinary socket
++		}
++	}
++	pc, err := d.listenUDP(ctx, metadata)
++	if err != nil {
++		return nil, err
++	}
++	if d.desyncUDP != nil && metadata.Type != C.INNER {
++		pc = &observedDesyncPacketConn{PacketConn: pc, activity: d.desyncActivity}
++	}
++	return d.loopBack.NewPacketConn(NewPacketConn(pc, d)), nil
++}
++
++// listenBound returns a session of a voice association, on a socket shared
++// with the other sessions of its owner and SSRC once its first datagram is
++// sent; datagrams outside the association use a socket of the session's own.
++func (d *Direct) listenBound(ctx context.Context, metadata *C.Metadata, owner desyncBindingOwner) (C.PacketConn, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	opts := d.DialOptions()
++	if owner.iface != "" {
++		opts = append(opts, dialer.WithInterface(owner.iface))
++	}
++	own := metadata.Clone()
++	pc, err := d.desyncBindings.newSession(owner, func(ctx context.Context) (net.PacketConn, error) {
++		native, err := dialer.NewDialer(opts...).ListenPacket(ctx, "udp4", "", owner.target)
++		if err != nil {
++			return nil, err
++		}
++		wrapped, err := desync.WrapPacketConn(native, *d.desyncUDP)
++		if err != nil {
++			_ = native.Close()
++			return nil, err
++		}
++		// Register the real socket with loopback detection, not the
++		// unbound logical association's placeholder local address.
++		return d.loopBack.NewPacketConn(NewPacketConn(&directDesyncPacketConn{PacketConn: wrapped}, d)), nil
++	}, func(ctx context.Context) (net.PacketConn, error) {
++		pc, err := d.listenUDP(ctx, own)
++		if err != nil {
++			return nil, err
+ 		}
++		return d.loopBack.NewPacketConn(NewPacketConn(pc, d)), nil
++	})
++	if err != nil {
++		return nil, err
+ 	}
++	return NewPacketConn(&observedDesyncPacketConn{PacketConn: pc, activity: d.desyncActivity}, d), nil
++}
++
++// listenUDP opens the socket of a UDP session to the resolved metadata, with
++// the burst of the desync udp option.
++func (d *Direct) listenUDP(ctx context.Context, metadata *C.Metadata) (net.PacketConn, error) {
+ 	packetDialer := dialer.NewDialer(d.DialOptions()...)
+ 	pc, err := packetDialer.ListenPacket(ctx, "udp", "", metadata.AddrPort())
+ 	if err != nil {
+@@ -133,17 +164,14 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
+ 		}
+ 	}
+ 	if d.desyncUDP != nil {
+-		wrapped, wrapErr := desync.WrapPacketConn(pc, *d.desyncUDP)
+-		if wrapErr != nil {
++		wrapped, err := desync.WrapPacketConn(pc, *d.desyncUDP)
++		if err != nil {
+ 			_ = pc.Close()
+-			return nil, wrapErr
++			return nil, err
+ 		}
+ 		pc = &directDesyncPacketConn{PacketConn: wrapped}
+-		if metadata.Type != C.INNER {
+-			pc = &observedDesyncPacketConn{PacketConn: pc, activity: d.desyncActivity}
+-		}
+ 	}
+-	return d.loopBack.NewPacketConn(NewPacketConn(pc, d)), nil
++	return pc, nil
+ }
+ 
+ func (d *Direct) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
+diff --git a/adapter/outbound/direct_desync_binding.go b/adapter/outbound/direct_desync_binding.go
+index 17d80a14..ae2405f7 100644
+--- a/adapter/outbound/direct_desync_binding.go
++++ b/adapter/outbound/direct_desync_binding.go
+@@ -1,5 +1,20 @@
+ package outbound
+ 
++// udp.stable-binding: one socket per voice association (patch 0021).
++//
++// A shared socket carries its association only: the discovery request, the
++// media and what the voice server answers. What else a session sends goes
++// through a socket of its own, which works as the outbound's UDP does without
++// the option: to any peer, never shared, closed with the session. That is the
++// socket of a session whose first datagram is no discovery request, of
++// datagrams to another peer (a session is one local socket of the application,
++// which may talk to several), and of a session over the limits. A discovery
++// request with another SSRC starts another association: the session takes its
++// socket along unless others use it.
++//
++// Own sockets are SlothClash core patch 0052, from Citrus 2d33a5d1
++// (getmikan/Citrus#239).
++
+ import (
+ 	"context"
+ 	"encoding/binary"
+@@ -14,6 +29,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	N "github.com/metacubex/mihomo/common/net"
+ 	"github.com/metacubex/mihomo/component/dialer"
+ 	C "github.com/metacubex/mihomo/constant"
+ )
+@@ -77,9 +93,8 @@ func (d *Direct) bindingOwner(m *C.Metadata) (desyncBindingOwner, bool) {
+ }
+ 
+ type desyncBindingKey struct {
+-	owner   desyncBindingOwner
+-	ssrc    uint32
+-	private uint64 // non-discovery traffic never shares another association
++	owner desyncBindingOwner
++	ssrc  uint32
+ }
+ 
+ type desyncBindingStats struct {
+@@ -92,7 +107,12 @@ type desyncBindingStats struct {
+ 	Handovers      uint64 `json:"handovers"`
+ 	Dropped        uint64 `json:"dropped"`
+ 	Errors         uint64 `json:"errors"`
+-	QueuedBytes    int    `json:"queuedBytes"`
++	// OwnSockets are the open sockets of single sessions, counted in
++	// ActiveSockets too; Fallbacks are the sessions that a limit kept from
++	// sharing.
++	OwnSockets  int    `json:"ownSockets"`
++	Fallbacks   uint64 `json:"fallbacks"`
++	QueuedBytes int    `json:"queuedBytes"`
+ }
+ 
+ type desyncBindingPool struct {
+@@ -102,6 +122,7 @@ type desyncBindingPool struct {
+ 	stats    desyncBindingStats
+ 	idle     time.Duration
+ 	closed   bool
++	closing  []net.PacketConn // closed by unlock, outside mu
+ 	done     chan struct{}
+ 	start    sync.Once
+ 	wg       sync.WaitGroup
+@@ -123,10 +144,29 @@ type desyncBindingGroup struct {
+ 	err       error
+ }
+ 
++// desyncOwnSocket is the socket of one session, for all that does not go
++// through a shared one.
++type desyncOwnSocket struct {
++	pc     net.PacketConn
++	ready  chan struct{}
++	cancel context.CancelFunc
++	closed bool
++	err    error
++}
++
++type desyncDatagram struct {
++	data []byte
++	put  func()
++	from net.Addr
++}
++
+ type desyncBindingSession struct {
+ 	pool          *desyncBindingPool
+ 	owner         desyncBindingOwner
+-	factory       func(context.Context) (net.PacketConn, error)
++	factory       func(context.Context) (net.PacketConn, error) // a shared socket
++	ownFactory    func(context.Context) (net.PacketConn, error) // a socket of the session
++	own           *desyncOwnSocket
++	received      chan desyncDatagram // from own, handed over without a queue
+ 	id            uint64
+ 	group         *desyncBindingGroup
+ 	queue         chan []byte
+@@ -144,17 +184,18 @@ func newDesyncBindingPool() *desyncBindingPool {
+ 	return &desyncBindingPool{groups: make(map[desyncBindingKey]*desyncBindingGroup), sessions: make(map[*desyncBindingSession]struct{}), idle: desyncBindingIdle, done: make(chan struct{})}
+ }
+ 
+-func (p *desyncBindingPool) newSession(owner desyncBindingOwner, factory func(context.Context) (net.PacketConn, error)) (net.PacketConn, error) {
++func (p *desyncBindingPool) newSession(owner desyncBindingOwner, factory, ownFactory func(context.Context) (net.PacketConn, error)) (net.PacketConn, error) {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+ 	if p.closed {
+ 		return nil, net.ErrClosed
+ 	}
+ 	if len(p.sessions) >= desyncBindingMaxSessions {
++		p.stats.Fallbacks++
+ 		return nil, errDesyncBindingLimit
+ 	}
+ 	p.stats.Sessions++
+-	s := &desyncBindingSession{pool: p, owner: owner, factory: factory, id: p.stats.Sessions, queue: make(chan []byte, desyncBindingQueue), done: make(chan struct{}), changed: make(chan struct{}), writeChanged: make(chan struct{}), created: time.Now()}
++	s := &desyncBindingSession{pool: p, owner: owner, factory: factory, ownFactory: ownFactory, received: make(chan desyncDatagram), id: p.stats.Sessions, queue: make(chan []byte, desyncBindingQueue), done: make(chan struct{}), changed: make(chan struct{}), writeChanged: make(chan struct{}), created: time.Now()}
+ 	p.sessions[s] = struct{}{}
+ 	p.start.Do(func() { p.wg.Add(1); go p.janitor() })
+ 	return s, nil
+@@ -169,29 +210,53 @@ func desyncDiscovery(data []byte, kind uint16) (uint32, bool) {
+ 	return binary.BigEndian.Uint32(data[4:8]), true
+ }
+ 
+-func (s *desyncBindingSession) attach(first []byte) (*desyncBindingGroup, error) {
++// unlock releases mu and closes the sockets that were dropped under it.
++func (p *desyncBindingPool) unlock() {
++	closing := p.closing
++	p.closing = nil
++	p.mu.Unlock()
++	for _, pc := range closing {
++		_ = pc.Close()
++	}
++}
++
++// attach returns the shared socket for a datagram to the owner's peer, or nil
++// when the datagram goes through the session's own socket.
++func (s *desyncBindingSession) attach(data []byte) (*desyncBindingGroup, error) {
+ 	p := s.pool
++	ssrc, discovery := desyncDiscovery(data, 1)
++	key := desyncBindingKey{owner: s.owner, ssrc: ssrc}
+ 	p.mu.Lock()
+ 	if s.closed {
+ 		err := s.err
+ 		p.mu.Unlock()
+ 		return nil, err
+ 	}
+-	if s.group != nil {
+-		g := s.group
+-		p.mu.Unlock()
+-		return g, nil
++	g, exists := p.groups[key]
++	if old := s.group; old != nil {
++		if !discovery || ssrc == old.key.ssrc {
++			p.mu.Unlock()
++			return old, nil
++		}
++		if len(old.members) == 1 && !exists {
++			// The only user of the socket keeps it, and its port, for the
++			// new association.
++			delete(p.groups, old.key)
++			old.key = key
++			p.groups[key] = old
++			p.mu.Unlock()
++			return old, nil
++		}
++		p.leaveLocked(s)
+ 	}
+-	key := desyncBindingKey{owner: s.owner}
+-	if ssrc, ok := desyncDiscovery(first, 1); ok {
+-		key.ssrc = ssrc
+-	} else {
+-		key.private = s.id
++	if !discovery || s.own != nil {
++		p.mu.Unlock()
++		return nil, nil
+ 	}
+-	g, exists := p.groups[key]
+ 	if !exists && len(p.groups) >= desyncBindingMaxGroups || exists && len(g.members) >= desyncBindingMaxMembers {
++		p.stats.Fallbacks++
+ 		p.mu.Unlock()
+-		return nil, errDesyncBindingLimit
++		return nil, nil
+ 	}
+ 	var ctx context.Context
+ 	if !exists {
+@@ -235,7 +300,7 @@ func (s *desyncBindingSession) attach(first []byte) (*desyncBindingGroup, error)
+ 		p.dropGroupLocked(g, err)
+ 	}
+ 	close(g.ready)
+-	p.mu.Unlock()
++	p.unlock()
+ 	if err != nil {
+ 		if pc != nil {
+ 			_ = pc.Close()
+@@ -246,8 +311,9 @@ func (s *desyncBindingSession) attach(first []byte) (*desyncBindingGroup, error)
+ }
+ 
+ func (s *desyncBindingSession) WriteTo(data []byte, addr net.Addr) (int, error) {
+-	if desyncAddrPort(addr) != s.owner.target {
+-		return 0, errors.New("desync UDP binding destination changed")
++	target := desyncAddrPort(addr)
++	if !target.IsValid() {
++		return 0, errors.New("desync UDP binding: invalid destination")
+ 	}
+ 	p := s.pool
+ 	p.mu.Lock()
+@@ -256,10 +322,27 @@ func (s *desyncBindingSession) WriteTo(data []byte, addr net.Addr) (int, error)
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	g, err := s.attach(data)
+-	if err != nil {
+-		return 0, err
++	for target == s.owner.target {
++		g, err := s.attach(data)
++		if err != nil {
++			return 0, err
++		}
++		if g == nil {
++			break
++		}
++		if n, err := s.writeShared(g, data); err != errDesyncBindingMoved {
++			return n, err
++		}
+ 	}
++	return s.writeOwn(data, addr)
++}
++
++// errDesyncBindingMoved tells that another write moved the session to another
++// association meanwhile.
++var errDesyncBindingMoved = errors.New("desync UDP binding moved")
++
++func (s *desyncBindingSession) writeShared(g *desyncBindingGroup, data []byte) (int, error) {
++	p := s.pool
+ 	if err := s.waitWrite(g.ready); err != nil {
+ 		return 0, err
+ 	}
+@@ -279,9 +362,9 @@ func (s *desyncBindingSession) WriteTo(data []byte, addr net.Addr) (int, error)
+ 	}
+ 	previous := g.active
+ 	ssrc, discovery := desyncDiscovery(data, 1)
+-	if discovery && g.key.private == 0 && ssrc != g.key.ssrc {
++	if s.group != g || discovery && ssrc != g.key.ssrc {
+ 		p.mu.Unlock()
+-		return 0, errors.New("desync UDP discovery session changed")
++		return 0, errDesyncBindingMoved
+ 	}
+ 	if discovery {
+ 		g.pending[s] = time.Now().Add(5 * time.Second)
+@@ -318,6 +401,127 @@ func (s *desyncBindingSession) WriteTo(data []byte, addr net.Addr) (int, error)
+ 	return n, err
+ }
+ 
++// writeOwn sends a datagram through the session's own socket, opening it for
++// the first one.
++func (s *desyncBindingSession) writeOwn(data []byte, addr net.Addr) (int, error) {
++	o, err := s.openOwn()
++	if err != nil {
++		return 0, err
++	}
++	if err := s.waitWrite(o.ready); err != nil {
++		return 0, err
++	}
++	p := s.pool
++	p.mu.Lock()
++	err = s.writeErrorLocked()
++	if err == nil && o.closed {
++		err = o.err
++	}
++	p.mu.Unlock()
++	if err != nil {
++		return 0, err
++	}
++	return o.pc.WriteTo(data, addr)
++}
++
++func (s *desyncBindingSession) openOwn() (*desyncOwnSocket, error) {
++	p := s.pool
++	p.mu.Lock()
++	if s.closed {
++		err := s.err
++		p.mu.Unlock()
++		return nil, err
++	}
++	if o := s.own; o != nil {
++		p.mu.Unlock()
++		return o, nil
++	}
++	deadline := time.Now().Add(5 * time.Second)
++	if !s.writeDeadline.IsZero() && s.writeDeadline.Before(deadline) {
++		deadline = s.writeDeadline
++	}
++	ctx, cancel := context.WithDeadline(context.Background(), deadline)
++	o := &desyncOwnSocket{ready: make(chan struct{}), cancel: cancel}
++	s.own = o
++	p.wg.Add(1) // include in-flight creation in adapter shutdown
++	p.mu.Unlock()
++	defer p.wg.Done()
++	pc, err := s.ownFactory(ctx)
++	cancel()
++	p.mu.Lock()
++	if err == nil && o.closed {
++		err = o.err // the session closed meanwhile
++	}
++	if err == nil {
++		o.pc = pc
++		_ = pc.SetWriteDeadline(s.writeDeadline)
++		p.stats.NativeSockets++
++		p.stats.OwnSockets++
++		p.wg.Add(1)
++		go s.receiveOwn(o)
++	} else {
++		p.stats.Errors++
++		o.closed, o.err = true, err
++		if s.own == o {
++			s.own = nil // the next datagram tries again
++		}
++		if pc != nil {
++			p.closing = append(p.closing, pc)
++		}
++	}
++	close(o.ready)
++	p.unlock()
++	return o, err
++}
++
++// receiveOwn hands the datagrams of the own socket to ReadFrom one by one, so
++// that a slow reader leaves them in the socket's buffer.
++func (s *desyncBindingSession) receiveOwn(o *desyncOwnSocket) {
++	p := s.pool
++	defer p.wg.Done()
++	pc := N.NewEnhancePacketConn(o.pc)
++	for {
++		data, put, from, err := pc.WaitReadFrom()
++		if err != nil {
++			if put != nil {
++				put()
++			}
++			p.mu.Lock()
++			if !o.closed {
++				p.stats.Errors++
++				p.dropOwnLocked(s, err)
++				if s.group == nil {
++					p.closeSessionLocked(s, err)
++				}
++			}
++			p.unlock()
++			return
++		}
++		select {
++		case s.received <- desyncDatagram{data, put, from}:
++		case <-s.done:
++			if put != nil {
++				put()
++			}
++			return
++		}
++	}
++}
++
++func (p *desyncBindingPool) dropOwnLocked(s *desyncBindingSession, err error) {
++	o := s.own
++	if o == nil {
++		return
++	}
++	s.own = nil
++	o.closed, o.err = true, err
++	o.cancel()
++	if o.pc != nil {
++		p.stats.OwnSockets--
++		p.closing = append(p.closing, o.pc)
++	}
++}
++
+ func (s *desyncBindingSession) writeErrorLocked() error {
+ 	if s.closed {
+ 		return s.err
+@@ -398,7 +602,7 @@ func (p *desyncBindingPool) receive(g *desyncBindingGroup) {
+ 		if ssrc, discovery := desyncDiscovery(buffer[:n], 2); discovery {
+ 			// A shared native address is valid for each waiting owner of this
+ 			// SSRC. Discovery never steals the current media recipient.
+-			if g.key.private != 0 || ssrc == g.key.ssrc {
++			if ssrc == g.key.ssrc {
+ 				for s, expires := range g.pending {
+ 					delete(g.pending, s)
+ 					if time.Now().Before(expires) {
+@@ -454,6 +658,15 @@ func (s *desyncBindingSession) ReadFrom(buffer []byte) (int, net.Addr, error) {
+ 				return 0, nil, err
+ 			}
+ 			return copy(buffer, data), net.UDPAddrFromAddrPort(s.owner.target), nil
++		case d := <-s.received:
++			if timer != nil {
++				timer.Stop()
++			}
++			n := copy(buffer, d.data)
++			if d.put != nil {
++				d.put()
++			}
++			return n, d.from, nil
+ 		case <-s.done:
+ 		case <-changed:
+ 		case <-expires:
+@@ -470,6 +683,9 @@ func (s *desyncBindingSession) LocalAddr() net.Addr {
+ 	if s.group != nil && s.group.pc != nil {
+ 		return s.group.pc.LocalAddr()
+ 	}
++	if s.own != nil && s.own.pc != nil {
++		return s.own.pc.LocalAddr()
++	}
+ 	return &net.UDPAddr{IP: net.IPv4zero}
+ }
+ 
+@@ -496,6 +712,9 @@ func (s *desyncBindingSession) setDeadline(t time.Time, read, write bool) error
+ 		s.writeDeadline = t
+ 		close(s.writeChanged)
+ 		s.writeChanged = make(chan struct{})
++		if o := s.own; o != nil && o.pc != nil {
++			_ = o.pc.SetWriteDeadline(t)
++		}
+ 		if g := s.group; g != nil && g.writing == s {
+ 			return g.pc.SetWriteDeadline(t)
+ 		}
+@@ -505,7 +724,7 @@ func (s *desyncBindingSession) setDeadline(t time.Time, read, write bool) error
+ 
+ func (s *desyncBindingSession) Close() error {
+ 	s.pool.mu.Lock()
+-	defer s.pool.mu.Unlock()
++	defer s.pool.unlock()
+ 	s.pool.closeSessionLocked(s, net.ErrClosed)
+ 	return nil
+ }
+@@ -526,24 +745,33 @@ func (p *desyncBindingPool) closeSessionLocked(s *desyncBindingSession, err erro
+ 		}
+ 	}
+ drained:
+-	if g := s.group; g != nil {
+-		delete(g.members, s)
+-		delete(g.pending, s)
+-		if g.active == s {
+-			g.active = nil
+-		}
+-		if g.writing == s && g.pc != nil {
+-			_ = g.pc.SetWriteDeadline(time.Now())
+-		}
+-		if len(g.members) == 0 {
+-			g.detached = time.Now()
+-		}
++	p.dropOwnLocked(s, err)
++	p.leaveLocked(s)
++}
++
++// leaveLocked takes the session off its shared socket.
++func (p *desyncBindingPool) leaveLocked(s *desyncBindingSession) {
++	g := s.group
++	if g == nil {
++		return
++	}
++	s.group = nil
++	delete(g.members, s)
++	delete(g.pending, s)
++	if g.active == s {
++		g.active = nil
++	}
++	if g.writing == s && g.pc != nil {
++		_ = g.pc.SetWriteDeadline(time.Now())
++	}
++	if len(g.members) == 0 {
++		g.detached = time.Now()
+ 	}
+ }
+ 
+-func (p *desyncBindingPool) dropGroupLocked(g *desyncBindingGroup, err error) net.PacketConn {
++func (p *desyncBindingPool) dropGroupLocked(g *desyncBindingGroup, err error) {
+ 	if g.closed {
+-		return nil
++		return
+ 	}
+ 	g.closed, g.err = true, err
+ 	g.cancel()
+@@ -553,37 +781,35 @@ func (p *desyncBindingPool) dropGroupLocked(g *desyncBindingGroup, err error) ne
+ 	for s := range g.members {
+ 		p.closeSessionLocked(s, err)
+ 	}
+-	return g.pc
++	if g.pc != nil {
++		p.closing = append(p.closing, g.pc)
++	}
+ }
+ 
+ func (p *desyncBindingPool) fail(g *desyncBindingGroup, err error) {
+ 	p.mu.Lock()
+-	pc := p.dropGroupLocked(g, err)
+-	p.mu.Unlock()
+-	if pc != nil {
+-		_ = pc.Close()
+-	}
++	p.dropGroupLocked(g, err)
++	p.unlock()
+ }
+ 
+ func (p *desyncBindingPool) sweep(now time.Time) {
+-	var sockets []net.PacketConn
+ 	p.mu.Lock()
++	defer p.unlock()
+ 	for _, g := range p.groups {
+ 		if (!g.detached.IsZero() && now.Sub(g.detached) > p.idle) || now.Sub(g.lastUsed) > 2*p.idle {
+-			if pc := p.dropGroupLocked(g, net.ErrClosed); pc != nil {
+-				sockets = append(sockets, pc)
++			for s := range g.members {
++				if s.own != nil {
++					p.leaveLocked(s) // it still talks to other peers
++				}
+ 			}
++			p.dropGroupLocked(g, net.ErrClosed)
+ 		}
+ 	}
+ 	for s := range p.sessions {
+-		if s.group == nil && now.Sub(s.created) > p.idle {
++		if s.group == nil && s.own == nil && now.Sub(s.created) > p.idle {
+ 			p.closeSessionLocked(s, net.ErrClosed)
+ 		}
+ 	}
+-	p.mu.Unlock()
+-	for _, pc := range sockets {
+-		_ = pc.Close()
+-	}
+ }
+ 
+ func (p *desyncBindingPool) janitor() {
+@@ -610,6 +836,7 @@ func (p *desyncBindingPool) snapshot() desyncBindingStats {
+ 			out.ActiveSockets++
+ 		}
+ 	}
++	out.ActiveSockets += out.OwnSockets
+ 	return out
+ }
+ 
+@@ -618,22 +845,14 @@ func (p *desyncBindingPool) Close() error {
+ 	if !p.closed {
+ 		p.closed = true
+ 		close(p.done)
+-		var sockets []net.PacketConn
+ 		for _, g := range p.groups {
+-			if pc := p.dropGroupLocked(g, net.ErrClosed); pc != nil {
+-				sockets = append(sockets, pc)
+-			}
++			p.dropGroupLocked(g, net.ErrClosed)
+ 		}
+ 		for s := range p.sessions {
+ 			p.closeSessionLocked(s, net.ErrClosed)
+ 		}
+-		p.mu.Unlock()
+-		for _, pc := range sockets {
+-			_ = pc.Close()
+-		}
+-	} else {
+-		p.mu.Unlock()
+ 	}
++	p.unlock()
+ 	p.wg.Wait()
+ 	return nil
+ }
+diff --git a/adapter/outbound/direct_desync_binding_peers_test.go b/adapter/outbound/direct_desync_binding_peers_test.go
+new file mode 100644
+index 00000000..ddf51e64
+--- /dev/null
++++ b/adapter/outbound/direct_desync_binding_peers_test.go
+@@ -0,0 +1,357 @@
++package outbound
++
++// SlothClash core patch 0052, tests from Citrus 2d33a5d1 (getmikan/Citrus#239):
++// udp.stable-binding for sessions that are more than one voice
++// association on one peer: several destinations, another SSRC, and sessions
++// beyond the limits of the pool. Such a session has to work as it does
++// without the option, with a socket nobody else uses.
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// bindingPeer is a server that echoes datagrams and tells where they came from.
++type bindingPeer struct {
++	*net.UDPConn
++	addr netip.AddrPort
++	mu   sync.Mutex
++	from map[string]netip.AddrPort // payload -> source
++}
++
++func newBindingPeer(t *testing.T) *bindingPeer {
++	t.Helper()
++	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = c.Close() })
++	p := &bindingPeer{UDPConn: c, addr: desyncAddrPort(c.LocalAddr()), from: map[string]netip.AddrPort{}}
++	go func() {
++		buf := make([]byte, 65535)
++		for {
++			n, from, err := c.ReadFromUDPAddrPort(buf)
++			if err != nil {
++				return
++			}
++			p.mu.Lock()
++			p.from[string(buf[:n])] = from
++			p.mu.Unlock()
++			if _, ok := desyncDiscovery(buf[:n], 1); ok {
++				buf[1] = 2
++			}
++			_, _ = c.WriteToUDPAddrPort(buf[:n], from)
++		}
++	}()
++	return p
++}
++
++func (p *bindingPeer) source(data []byte) netip.AddrPort {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.from[string(data)]
++}
++
++// exchange sends data to the peer, checks the echo and returns the port the
++// peer saw.
++func (p *bindingPeer) exchange(t *testing.T, c net.PacketConn, data []byte) netip.AddrPort {
++	t.Helper()
++	bindingRoundtrip(t, c, p.addr, data)
++	return p.source(data)
++}
++
++func bindingPeersOwner(target netip.AddrPort) (desyncBindingOwner, func(context.Context) (net.PacketConn, error)) {
++	return desyncBindingOwner{source: netip.MustParseAddr("192.168.20.2"), target: target, process: "voice.exe", inbound: "tun", route: "a"},
++		func(ctx context.Context) (net.PacketConn, error) {
++			return (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
++		}
++}
++
++// A voice session that also talks to other peers does so from a socket of its
++// own, and its association stays on the shared one.
++func TestDesyncBindingOtherPeersUseOwnSocket(t *testing.T) {
++	voice, second, third := newBindingPeer(t), newBindingPeer(t), newBindingPeer(t)
++	owner, factory := bindingPeersOwner(voice.addr)
++	p := newDesyncBindingPool()
++	defer p.Close()
++	a, b := bindingSession(t, p, owner, factory), bindingSession(t, p, owner, factory)
++	shared := voice.exchange(t, a, bindingDiscovery(7))
++	voice.exchange(t, a, []byte("media a"))
++
++	own := second.exchange(t, a, []byte("a to second"))
++	if own == shared {
++		t.Fatal("another peer got the shared socket")
++	}
++	if got := third.exchange(t, a, []byte("a to third")); got != own {
++		t.Fatalf("one local socket shows two ports to other peers: %s and %s", own, got)
++	}
++	if got := voice.exchange(t, a, []byte("media a again")); got != shared {
++		t.Fatal("the association lost its socket")
++	}
++
++	// The next session of the association shares the voice socket only.
++	if got := voice.exchange(t, b, bindingDiscovery(7)); got != shared {
++		t.Fatal("no handover")
++	}
++	voice.exchange(t, b, []byte("media b"))
++	if got := second.exchange(t, b, []byte("b to second")); got == own || got == shared {
++		t.Fatal("two sessions share the socket for other peers")
++	}
++	second.exchange(t, a, []byte("a to second again"))
++	_ = a.Close()
++	voice.exchange(t, b, []byte("media b after a closed"))
++	second.exchange(t, b, []byte("b to second after a closed"))
++}
++
++// A session that is no voice association is an ordinary UDP socket: every
++// peer sees one port, and a peer it never wrote to can answer (STUN, P2P).
++func TestDesyncBindingPlainSessionIsOneSocket(t *testing.T) {
++	stun, peer := newBindingPeer(t), newBindingPeer(t)
++	owner, factory := bindingPeersOwner(stun.addr)
++	p := newDesyncBindingPool()
++	defer p.Close()
++	c := bindingSession(t, p, owner, factory)
++	mapped := stun.exchange(t, c, []byte("binding request"))
++	if _, err := peer.WriteToUDPAddrPort([]byte("punch"), mapped); err != nil {
++		t.Fatal(err)
++	}
++	_ = c.SetReadDeadline(time.Now().Add(time.Second))
++	buf := make([]byte, 100)
++	n, from, err := c.ReadFrom(buf)
++	if err != nil || string(buf[:n]) != "punch" || desyncAddrPort(from) != peer.addr {
++		t.Fatalf("datagram of a new peer: %q from %v, %v", buf[:n], from, err)
++	}
++	if got := peer.exchange(t, c, []byte("answer")); got != mapped {
++		t.Fatalf("the peer sees %s, the STUN server saw %s", got, mapped)
++	}
++	// Discovery later on does not move the session to another port.
++	if got := stun.exchange(t, c, bindingDiscovery(5)); got != mapped {
++		t.Fatal("the session changed its port")
++	}
++	_ = c.Close()
++	if s := p.snapshot(); s.ActiveSockets != 0 {
++		t.Fatalf("a socket nobody can share outlived its session: %+v", s)
++	}
++}
++
++// The limits of the pool end the sharing, not the traffic.
++func TestDesyncBindingLimitsFallBack(t *testing.T) {
++	peer := newBindingPeer(t)
++	owner, factory := bindingPeersOwner(peer.addr)
++	t.Run("plain sessions", func(t *testing.T) {
++		p := newDesyncBindingPool()
++		defer p.Close()
++		for i := 0; i < desyncBindingMaxGroups+8; i++ {
++			peer.exchange(t, bindingSession(t, p, owner, factory), []byte(fmt.Sprint("plain ", i)))
++		}
++	})
++	t.Run("members", func(t *testing.T) {
++		p := newDesyncBindingPool()
++		defer p.Close()
++		var shared netip.AddrPort
++		for i := 0; i < desyncBindingMaxMembers; i++ {
++			shared = peer.exchange(t, bindingSession(t, p, owner, factory), bindingDiscovery(1))
++		}
++		if got := peer.exchange(t, bindingSession(t, p, owner, factory), bindingDiscovery(1)); got == shared {
++			t.Fatal("the member limit does not hold")
++		}
++	})
++	t.Run("associations", func(t *testing.T) {
++		p := newDesyncBindingPool()
++		defer p.Close()
++		for i := 0; i < desyncBindingMaxGroups+2; i++ {
++			peer.exchange(t, bindingSession(t, p, owner, factory), bindingDiscovery(uint32(i)))
++		}
++	})
++}
++
++// Past the session limit the outbound opens an ordinary socket.
++func TestDesyncBindingSessionLimitListens(t *testing.T) {
++	d, err := NewDirectWithDesyncOption(DirectOption{Name: "voice", Desync: &DirectDesyncOption{UDP: &DirectDesyncUDPOption{TTL: 4, StableBinding: true}}})
++	if err != nil {
++		t.Skip(err) // no UDP decoys on this platform
++	}
++	defer d.Close()
++	for i := 0; i <= desyncBindingMaxSessions; i++ {
++		m := &C.Metadata{NetWork: C.UDP, Type: C.TUN, Process: "Discord.exe",
++			SrcIP: netip.MustParseAddr("192.168.1.2"), SrcPort: 45000, DstIP: netip.MustParseAddr("1.1.1.1"), DstPort: 19330}
++		pc, err := d.ListenPacketContext(context.Background(), m)
++		if err != nil {
++			t.Fatalf("session %d: %v", i, err)
++		}
++		defer pc.Close()
++	}
++}
++
++// An application that starts another association (a new SSRC) from the same
++// local socket keeps its port; the sessions of the old one keep theirs.
++func TestDesyncBindingNewSSRCOnOneSocket(t *testing.T) {
++	voice := newBindingPeer(t)
++	owner, factory := bindingPeersOwner(voice.addr)
++	p := newDesyncBindingPool()
++	defer p.Close()
++	a := bindingSession(t, p, owner, factory)
++	first := voice.exchange(t, a, bindingDiscovery(1))
++	voice.exchange(t, a, []byte("media 1"))
++	if got := voice.exchange(t, a, bindingDiscovery(2)); got != first {
++		t.Fatal("the only session of the socket changed its port")
++	}
++	voice.exchange(t, a, []byte("media 2"))
++
++	b := bindingSession(t, p, owner, factory)
++	if got := voice.exchange(t, b, bindingDiscovery(2)); got != first {
++		t.Fatal("no handover of the new association")
++	}
++	voice.exchange(t, b, []byte("media 2 b"))
++	moved := voice.exchange(t, b, bindingDiscovery(3))
++	if moved == first {
++		t.Fatal("two associations on one socket")
++	}
++	if got := voice.exchange(t, b, []byte("media 3 b")); got != moved {
++		t.Fatal("media did not follow the association")
++	}
++	if got := voice.exchange(t, a, []byte("media 2 a")); got != first {
++		t.Fatal("the remaining session lost its socket")
++	}
++}
++
++// A quiet voice peer does not take the session's other peers down.
++func TestDesyncBindingQuietPeerKeepsOthers(t *testing.T) {
++	voice, other := newBindingPeer(t), newBindingPeer(t)
++	owner, factory := bindingPeersOwner(voice.addr)
++	p := newDesyncBindingPool()
++	defer p.Close()
++	c := bindingSession(t, p, owner, factory)
++	voice.exchange(t, c, bindingDiscovery(1))
++	own := other.exchange(t, c, []byte("one"))
++	p.sweep(time.Now().Add(3 * desyncBindingIdle))
++	if got := other.exchange(t, c, []byte("two")); got != own {
++		t.Fatal("the socket for other peers changed")
++	}
++	voice.exchange(t, c, []byte("media after the pause"))
++}
++
++func TestDesyncBindingConcurrentPeers(t *testing.T) {
++	voice := newBindingPeer(t)
++	peers := []*bindingPeer{voice, newBindingPeer(t), newBindingPeer(t)}
++	owner, factory := bindingPeersOwner(voice.addr)
++	p := newDesyncBindingPool()
++	defer p.Close()
++	const sessions, packets = 4, 40
++	var wg sync.WaitGroup
++	for i := 0; i < sessions; i++ {
++		i := i // the module's go version shares loop variables
++		c := bindingSession(t, p, owner, factory)
++		voice.exchange(t, c, bindingDiscovery(uint32(i))) // an association each
++		for k, peer := range peers {
++			k, peer := k, peer
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				for n := 0; n < packets; n++ {
++					if _, err := c.WriteTo([]byte(fmt.Sprintf("%d %d %d", i, k, n)), net.UDPAddrFromAddrPort(peer.addr)); err != nil {
++						t.Error(err)
++						return
++					}
++					time.Sleep(time.Millisecond)
++				}
++			}()
++		}
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
++			buf := make([]byte, 100)
++			for n := 0; n < packets*len(peers); n++ {
++				l, from, err := c.ReadFrom(buf)
++				if err != nil {
++					t.Errorf("session %d after %d datagrams: %v", i, n, err)
++					return
++				}
++				var session, k, seq int
++				_, _ = fmt.Sscanf(string(buf[:l]), "%d %d %d", &session, &k, &seq)
++				if session != i || desyncAddrPort(from) != peers[k].addr {
++					t.Errorf("session %d got %q from %v", i, buf[:l], from)
++				}
++			}
++		}()
++	}
++	wg.Wait()
++}
++
++// Deadlines, Close of a session and Close of the outbound (a config reload)
++// reach the session's own socket, open or still being opened.
++func TestDesyncBindingOwnSocketLifetime(t *testing.T) {
++	peer := newBindingPeer(t)
++	owner, factory := bindingPeersOwner(netip.MustParseAddrPort("127.0.0.1:9"))
++	p := newDesyncBindingPool()
++	defer p.Close()
++	c := bindingSession(t, p, owner, factory)
++	own := peer.exchange(t, c, []byte("open"))
++	_ = c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
++	if _, _, err := c.ReadFrom(make([]byte, 10)); !errors.Is(err, os.ErrDeadlineExceeded) {
++		t.Fatal(err)
++	}
++	_ = c.SetWriteDeadline(time.Now().Add(-time.Second))
++	if _, err := c.WriteTo([]byte("late"), net.UDPAddrFromAddrPort(peer.addr)); !errors.Is(err, os.ErrDeadlineExceeded) {
++		t.Fatal(err)
++	}
++	_ = c.SetDeadline(time.Time{})
++	if got := peer.exchange(t, c, []byte("after the deadlines")); got != own {
++		t.Fatal("a deadline replaced the socket")
++	}
++	read := make(chan error, 1)
++	go func() { _, _, err := c.ReadFrom(make([]byte, 10)); read <- err }()
++	if err := p.Close(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case err := <-read:
++		if !errors.Is(err, net.ErrClosed) {
++			t.Fatal(err)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("the reader outlived the outbound")
++	}
++	if free, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(own)); err != nil {
++		t.Fatal("the socket is still open: ", err)
++	} else {
++		_ = free.Close()
++	}
++	if s := p.snapshot(); s.ActiveSockets != 0 || s.ActiveSessions != 0 {
++		t.Fatalf("%+v", s)
++	}
++
++	p = newDesyncBindingPool()
++	entered := make(chan struct{})
++	c = bindingSession(t, p, owner, func(ctx context.Context) (net.PacketConn, error) {
++		close(entered)
++		<-ctx.Done()
++		return nil, ctx.Err()
++	})
++	written := make(chan error, 1)
++	go func() {
++		_, err := c.WriteTo([]byte("x"), net.UDPAddrFromAddrPort(peer.addr))
++		written <- err
++	}()
++	<-entered
++	done := make(chan struct{})
++	go func() { _ = p.Close(); close(done) }()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("Close waits for a socket being opened")
++	}
++	if <-written == nil {
++		t.Fatal("a write after Close succeeded")
++	}
++}
+diff --git a/adapter/outbound/direct_desync_binding_test.go b/adapter/outbound/direct_desync_binding_test.go
+index 0443f8c5..f2871922 100644
+--- a/adapter/outbound/direct_desync_binding_test.go
++++ b/adapter/outbound/direct_desync_binding_test.go
+@@ -59,7 +59,7 @@ func bindingDiscovery(id uint32) []byte {
+ }
+ func bindingSession(t *testing.T, p *desyncBindingPool, o desyncBindingOwner, f func(context.Context) (net.PacketConn, error)) *desyncBindingSession {
+ 	t.Helper()
+-	c, e := p.newSession(o, f)
++	c, e := p.newSession(o, f, f)
+ 	if e != nil {
+ 		t.Fatal(e)
+ 	}
+@@ -161,7 +161,7 @@ func TestDesyncBindingIsolatesSSRCSourceProcessAndInbound(t *testing.T) {
+ 	}
+ }
+ 
+-func TestDesyncBindingNonDiscoveryRemainsPrivateAndChecksDestination(t *testing.T) {
++func TestDesyncBindingNonDiscoveryRemainsPrivate(t *testing.T) {
+ 	_, o, f := bindingTestServer(t)
+ 	p := newDesyncBindingPool()
+ 	defer p.Close()
+@@ -171,9 +171,6 @@ func TestDesyncBindingNonDiscoveryRemainsPrivateAndChecksDestination(t *testing.
+ 	if bindingNative(a) == bindingNative(b) {
+ 		t.Fatal("unidentified sessions were merged")
+ 	}
+-	if _, err := a.WriteTo([]byte("x"), net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:1"))); err == nil {
+-		t.Fatal("accepted a different destination")
+-	}
+ }
+ 
+ func TestDesyncBindingLogicalDeadlinesDoNotAffectOtherSessions(t *testing.T) {
+@@ -241,7 +238,7 @@ func TestDesyncBindingCloseExpiryAndNativeFailure(t *testing.T) {
+ 	if p.snapshot().QueuedBytes != 0 {
+ 		t.Fatal("payload buffers retained after Close")
+ 	}
+-	if _, err := p.newSession(o, f); !errors.Is(err, net.ErrClosed) {
++	if _, err := p.newSession(o, f, f); !errors.Is(err, net.ErrClosed) {
+ 		t.Fatal(err)
+ 	}
+ }
+@@ -276,8 +273,10 @@ func TestDesyncBindingMemoryAndMemberBounds(t *testing.T) {
+ 		if i < 8 {
+ 			bindingRoundtrip(t, c, o.target, bindingDiscovery(8))
+ 		} else {
+-			if _, err := c.WriteTo(bindingDiscovery(8), net.UDPAddrFromAddrPort(o.target)); !errors.Is(err, errDesyncBindingLimit) {
+-				t.Fatal(err)
++			// one over the limit: a socket of its own
++			bindingRoundtrip(t, c, o.target, bindingDiscovery(8))
++			if bindingNative(c) == bindingNative(members[0]) {
++				t.Fatal("member limit exceeded")
+ 			}
+ 		}
+ 	}
+@@ -510,15 +509,15 @@ func TestDesyncBindingNativeGroupLimit(t *testing.T) {
+ 		owner.uid = uint32(i)
+ 		c := bindingSession(t, p, owner, f)
+ 		_, err := c.WriteTo(bindingDiscovery(6), net.UDPAddrFromAddrPort(o.target))
+-		if i < desyncBindingMaxGroups && err != nil {
+-			t.Fatal(err)
+-		}
+-		if i == desyncBindingMaxGroups && !errors.Is(err, errDesyncBindingLimit) {
++		if err != nil {
+ 			t.Fatal(err)
+ 		}
+ 	}
+-	if p.snapshot().NativeSockets != desyncBindingMaxGroups {
+-		t.Fatal(p.snapshot())
++	p.mu.Lock()
++	groups := len(p.groups)
++	p.mu.Unlock()
++	if s := p.snapshot(); groups != desyncBindingMaxGroups || s.OwnSockets != 1 || s.Fallbacks != 1 {
++		t.Fatalf("%d groups, %+v", groups, s)
+ 	}
+ }
+ 
+diff --git a/hub/route/desync_profile.go b/hub/route/desync_profile.go
+index f6696eed..cf021375 100644
+--- a/hub/route/desync_profile.go
++++ b/hub/route/desync_profile.go
+@@ -139,7 +139,7 @@ func probeDesyncProfile(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		defer desyncUDPProbeBusy.Store(false)
+ 		m.Type = C.INNER // synthetic discovery never enters application telemetry
+-		pc, err := p.ListenPacketContext(ctx, m)
++		pc, err := p.ListenPacketContext(ctx, m.Pure())
+ 		if err != nil {
+ 			out.Code = "reserve_socket"
+ 			return
+@@ -174,7 +174,7 @@ func probeDesyncProfile(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		}
+ 		one, cancel := context.WithTimeout(ctx, 6*time.Second)
+-		err = desyncProfileHTTPS(one, p, m, target)
++		err = desyncProfileHTTPS(one, p, m.Pure(), target)
+ 		cancel()
+ 		if err != nil {
+ 			out.Code = "reserve_https"
+diff --git a/hub/route/desync_profile_address_test.go b/hub/route/desync_profile_address_test.go
+new file mode 100644
+index 00000000..a9bcce16
+--- /dev/null
++++ b/hub/route/desync_profile_address_test.go
+@@ -0,0 +1,148 @@
++package route
++
++import (
++	"context"
++	"encoding/json"
++	"net/netip"
++	"strings"
++	"testing"
++
++	"github.com/metacubex/mihomo/component/resolver"
++	"github.com/metacubex/mihomo/component/trie"
++	C "github.com/metacubex/mihomo/constant"
++	R "github.com/metacubex/mihomo/rules"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/metacubex/http/httptest"
++)
++
++// reserveDialProxy is a remote proxy that records the metadata it is dialed
++// with and connects nowhere.
++type reserveDialProxy struct {
++	reserveTestProxy
++	got *C.Metadata
++}
++
++func (p *reserveDialProxy) DialContext(_ context.Context, m *C.Metadata) (C.Conn, error) {
++	p.got = m.Clone()
++	return nil, context.Canceled
++}
++
++func (p *reserveDialProxy) ListenPacketContext(_ context.Context, m *C.Metadata) (C.PacketConn, error) {
++	p.got = m.Clone()
++	return nil, context.Canceled
++}
++
++// countingResolver gives another address at every lookup.
++type countingResolver struct {
++	resolver.Resolver
++	calls int
++}
++
++func (r *countingResolver) LookupIPv4(context.Context, string) ([]netip.Addr, error) {
++	r.calls++
++	return []netip.Addr{netip.AddrFrom4([4]byte{198, 51, 100, byte(r.calls)})}, nil
++}
++
++func (r *countingResolver) LookupIP(ctx context.Context, host string) ([]netip.Addr, error) {
++	return r.LookupIPv4(ctx, host)
++}
++
++func (r *countingResolver) Invalid() bool { return true }
++
++// The profile probe (patch 0022) dials what a connection the rules matched
++// would dial: the address of the rule, the address in hosts, the UDP peer.
++func TestDesyncProfileProbeDialsTheAddressOfTheRoute(t *testing.T) {
++	probe := func(t *testing.T, name, body string, hosts map[string][]string, observed *C.Metadata, rules ...[2]string) (*C.Metadata, *countingResolver, desyncProfileProbeResult) {
++		t.Helper()
++		dns, names := &countingResolver{}, trie.New[resolver.HostValue]()
++		for host, ips := range hosts {
++			value := resolver.HostValue{}
++			for _, ip := range ips {
++				value.IPs = append(value.IPs, netip.MustParseAddr(ip))
++			}
++			if err := names.Insert(host, value); err != nil {
++				t.Fatal(err)
++			}
++		}
++		oldResolver, oldHosts := resolver.DefaultResolver, resolver.DefaultHosts
++		resolver.DefaultResolver, resolver.DefaultHosts = dns, resolver.NewHosts(names)
++		oldProxies, oldRules, oldMode := tunnel.Proxies(), tunnel.Rules(), tunnel.Mode()
++		defer func() {
++			resolver.DefaultResolver, resolver.DefaultHosts = oldResolver, oldHosts
++			tunnel.UpdateProxies(oldProxies, nil)
++			tunnel.UpdateRules(oldRules, nil, nil)
++			tunnel.SetMode(oldMode)
++		}()
++		remote := &reserveDialProxy{reserveTestProxy: reserveTestProxy{name: "server", kind: C.WireGuard, udp: true}}
++		direct := &reserveTestProxy{name: "DIRECT", kind: C.Direct, udp: true}
++		group := &reserveTestProxy{name: name, kind: C.Selector, udp: true, leaf: direct}
++		tunnel.UpdateProxies(map[string]C.Proxy{name: group, "server": remote, "DIRECT": direct}, nil)
++		var parsed []C.Rule
++		for _, r := range append(rules, [2]string{"MATCH", ""}) {
++			target := "server"
++			if r[0] == "MATCH" {
++				target = "DIRECT"
++			}
++			rule, err := R.ParseRule(r[0], r[1], target, nil, nil)
++			if err != nil {
++				t.Fatal(err)
++			}
++			parsed = append(parsed, rule)
++		}
++		tunnel.UpdateRules(parsed, nil, nil)
++		tunnel.SetMode(tunnel.Rule)
++		if observed != nil {
++			tracker := &observedDiscordTracker{info: &statistic.TrackerInfo{Metadata: observed, Chain: C.Chain{"SLOTH-DESYNC-DISCORD-UDP"}}}
++			statistic.DefaultManager.Join(tracker)
++			defer statistic.DefaultManager.Leave(tracker)
++		}
++		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
++		req = req.WithContext(context.WithValue(req.Context(), CtxKeyProxy, group))
++		w := httptest.NewRecorder()
++		probeDesyncProfile(w, req)
++		var out desyncProfileProbeResult
++		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
++			t.Fatal(err)
++		}
++		if out.Route != "remote" || remote.got == nil {
++			t.Fatalf("the probe took another route than a connection: %+v", out)
++		}
++		return remote.got, dns, out
++	}
++	const youtube = "www.youtube.com"
++
++	t.Run("address rule", func(t *testing.T) {
++		got, dns, _ := probe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, nil, nil, [2]string{"IP-CIDR", "198.51.100.1/32"})
++		if got.DstIP.String() != "198.51.100.1" || got.Host != youtube || dns.calls != 1 {
++			t.Fatalf("dialed %s (%s) after %d lookups", got.DstIP, got.Host, dns.calls)
++		}
++	})
++	t.Run("name rule", func(t *testing.T) {
++		got, dns, _ := probe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, nil, nil, [2]string{"DOMAIN", youtube})
++		if got.Host != youtube || got.DstIP.IsValid() || dns.calls != 0 {
++			t.Fatalf("dialed %s (%s) after %d lookups", got.DstIP, got.Host, dns.calls)
++		}
++	})
++	t.Run("hosts", func(t *testing.T) {
++		got, dns, _ := probe(t, "SLOTH-DESYNC-YOUTUBE", `{}`, map[string][]string{youtube: {"203.0.113.1"}}, nil, [2]string{"IP-CIDR", "203.0.113.0/24"})
++		if got.RemoteAddress() != "203.0.113.1:443" || dns.calls != 0 {
++			t.Fatalf("dialed %s after %d lookups", got.RemoteAddress(), dns.calls)
++		}
++	})
++	t.Run("udp peer", func(t *testing.T) {
++		peer := netip.MustParseAddrPort("104.29.2.9:50003")
++		many := []string{peer.Addr().String()}
++		for i := 1; i < 200; i++ {
++			many = append(many, netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}).String())
++		}
++		got, _, _ := probe(t, "SLOTH-DESYNC-DISCORD-UDP", `{"target":"`+peer.String()+`"}`, map[string][]string{"voice.example.com": many}, &C.Metadata{
++			NetWork: C.UDP, Type: C.TUN, Process: "Discord.exe", Host: "voice.example.com", DNSMode: C.DNSMapping,
++			SrcIP: netip.MustParseAddr("198.18.0.1"), SrcPort: 40001, DstIP: peer.Addr(), DstPort: peer.Port(),
++		}, [2]string{"IP-CIDR", peer.Addr().String() + "/32"})
++		if got.RemoteAddress() != peer.String() {
++			t.Fatalf("listened for %s, the peer is %s", got.RemoteAddress(), peer)
++		}
++	})
++}
+diff --git a/tunnel/desync_profile.go b/tunnel/desync_profile.go
+index 48916fad..2f65f36a 100644
+--- a/tunnel/desync_profile.go
++++ b/tunnel/desync_profile.go
+@@ -3,6 +3,7 @@ package tunnel
+ import (
+ 	"context"
+ 	"fmt"
++	"slices"
+ 
+ 	"github.com/metacubex/mihomo/component/resolver"
+ 	C "github.com/metacubex/mihomo/constant"
+@@ -17,10 +18,23 @@ func desyncOverlayRoute(name string) bool {
+ // nested PASS and corporate/inbound rules keep the normal matcher semantics.
+ // The caller supplies synthetic service metadata or a copy of observed UDP
+ // metadata. Never look up the probe socket's own process as the application.
++//
++// metadata is changed as that of a connection is: dial the returned proxy with
++// its Pure(). It holds the address the rules matched and, for a name in hosts,
++// the address given there (patch 0052, after Citrus 2a564b1b).
+ func ResolveDesyncProfile(ctx context.Context, metadata *C.Metadata) (C.Proxy, error) {
+ 	if Mode() != Rule || metadata.SpecialProxy != "" {
+ 		return nil, fmt.Errorf("profile reserve requires rule mode")
+ 	}
++	if node, ok := resolver.DefaultHosts.Search(metadata.Host, false); ok {
++		// an open connection already has one of the addresses
++		if !slices.Contains(node.IPs, metadata.DstIP) {
++			metadata.DstIP, _ = node.RandIP()
++		}
++		if metadata.NetWork == C.TCP && !resolver.IsFakeIP(metadata.DstIP) {
++			metadata.DNSMode = C.DNSHosts // as handleTCPConn dials it
++		}
++	}
+ 	helper := C.RuleMatchHelper{
+ 		ResolveIP: func() {
+ 			if metadata.Host != "" && !metadata.Resolved() && ctx.Err() == nil {

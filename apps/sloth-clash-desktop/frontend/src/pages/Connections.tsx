@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { FailedConnections } from '../components/FailedConnections'
 import { FlagMark } from '../components/FlagMark'
 import type { ConnectionsView } from '../hooks/useConnectionsView'
 import { formatBytesSmart } from '../utils/format'
@@ -24,6 +26,7 @@ export function ConnectionsPage({
   view,
   onCloseAll,
   onClose,
+  onClearFailed,
 }: {
   // Snapshot + search (useConnectionsView, owned by App so the search
   // survives leaving the screen).
@@ -31,9 +34,13 @@ export function ConnectionsPage({
   onCloseAll: () => void
   /** Close the given connections (a row's ✕, or "close shown"). */
   onClose: (ids: string[]) => void
+  onClearFailed: () => void
 }) {
   const { overview, filtered, busy, search, onSearchChange, onRefresh } = view
   const { t } = useTranslation()
+  const [tab, setTab] = useState<'active' | 'failed'>('active')
+  // The tab exists only for a core that keeps the list (patch 0048).
+  const showFailed = tab === 'failed' && view.failed?.supported === true
   const searching = search.trim() !== ''
   const totalCount = (overview?.connections ?? []).length
   return (
@@ -51,7 +58,10 @@ export function ConnectionsPage({
               ? t('ui.connections.refreshing')
               : t('ui.connections.refresh')}
           </button>
-          {searching && filtered.length > 0 && filtered.length < totalCount ? (
+          {!showFailed &&
+          searching &&
+          filtered.length > 0 &&
+          filtered.length < totalCount ? (
             <button
               type="button"
               className="btn"
@@ -60,11 +70,42 @@ export function ConnectionsPage({
               {t('ui.connections.closeShown', { count: filtered.length })}
             </button>
           ) : null}
-          <button type="button" className="btn" onClick={onCloseAll}>
-            {t('ui.connections.closeAll')}
-          </button>
+          {showFailed ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={!view.failed?.connections?.length}
+              onClick={onClearFailed}
+            >
+              {t('ui.connections.clearFailed')}
+            </button>
+          ) : (
+            <button type="button" className="btn" onClick={onCloseAll}>
+              {t('ui.connections.closeAll')}
+            </button>
+          )}
         </div>
       </div>
+      {view.failed?.supported ? (
+        <div className="row" role="tablist">
+          {(['active', 'failed'] as const).map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className={tab === id ? 'btn btnCompact' : 'btn ghost btnCompact'}
+              onClick={() => setTab(id)}
+            >
+              {id === 'active'
+                ? t('ui.connections.active')
+                : t('ui.connections.failed', {
+                    total: view.failed?.connections?.length ?? 0,
+                  })}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {overview?.lastError ? (
         <p className="error tight">{overview.lastError}</p>
       ) : null}
@@ -87,75 +128,79 @@ export function ConnectionsPage({
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder={t('ui.connections.searchPlaceholder')}
       />
-      <div className="rulesTableWrap rulesTableWrapFull">
-        <table className="rulesTable">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>{t('ui.connections.host')}</th>
-              <th>{t('ui.connections.process')}</th>
-              <th>{t('ui.connections.rule')}</th>
-              <th>{t('ui.connections.node')}</th>
-              <th>{t('ui.connections.traffic')}</th>
-              <th aria-label={t('ui.connections.close')} />
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((c) => {
-              const meta = c.metadata ?? {}
-              return (
-                <tr key={c.id}>
-                  <td className="monoTight">{String(c.id).slice(0, 8)}</td>
-                  <td className="rulesPayload">
-                    {meta.host || meta.destinationIP || '—'}
-                    {meta.destinationPort ? `:${meta.destinationPort}` : ''}
-                  </td>
-                  <td>{meta.process || '—'}</td>
-                  <td className="rulesPayload">
-                    {c.rulePayload || c.rule || '—'}
-                  </td>
-                  <td>
-                    {exitNode(c.chains) ? (
-                      <span
-                        className="connNodeChip"
-                        title={chainPath(c.chains)}
-                      >
-                        <FlagMark
-                          iso2={extractNodeFlagIso(exitNode(c.chains))}
-                          width={16}
-                          height={12}
-                        />
-                        <span className="connNodeLabel">
-                          {proxyNodeLabelBesideFlag(exitNode(c.chains))}
+      {showFailed ? (
+        <FailedConnections overview={view.failed} search={search} />
+      ) : (
+        <div className="rulesTableWrap rulesTableWrapFull">
+          <table className="rulesTable">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>{t('ui.connections.host')}</th>
+                <th>{t('ui.connections.process')}</th>
+                <th>{t('ui.connections.rule')}</th>
+                <th>{t('ui.connections.node')}</th>
+                <th>{t('ui.connections.traffic')}</th>
+                <th aria-label={t('ui.connections.close')} />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((c) => {
+                const meta = c.metadata ?? {}
+                return (
+                  <tr key={c.id}>
+                    <td className="monoTight">{String(c.id).slice(0, 8)}</td>
+                    <td className="rulesPayload">
+                      {meta.host || meta.destinationIP || '—'}
+                      {meta.destinationPort ? `:${meta.destinationPort}` : ''}
+                    </td>
+                    <td>{meta.process || '—'}</td>
+                    <td className="rulesPayload">
+                      {c.rulePayload || c.rule || '—'}
+                    </td>
+                    <td>
+                      {exitNode(c.chains) ? (
+                        <span
+                          className="connNodeChip"
+                          title={chainPath(c.chains)}
+                        >
+                          <FlagMark
+                            iso2={extractNodeFlagIso(exitNode(c.chains))}
+                            width={16}
+                            height={12}
+                          />
+                          <span className="connNodeLabel">
+                            {proxyNodeLabelBesideFlag(exitNode(c.chains))}
+                          </span>
                         </span>
-                      </span>
-                    ) : (
-                      <span className="connNodeDirect">
-                        {t('ui.connections.direct')}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    ↑ {formatBytesSmart(Number(c.upload ?? 0))} / ↓{' '}
-                    {formatBytesSmart(Number(c.download ?? 0))}
-                  </td>
-                  <td className="connCloseCell">
-                    <button
-                      type="button"
-                      className="connCloseBtn"
-                      title={t('ui.connections.close')}
-                      aria-label={t('ui.connections.close')}
-                      onClick={() => onClose([c.id])}
-                    >
-                      ✕
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+                      ) : (
+                        <span className="connNodeDirect">
+                          {t('ui.connections.direct')}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      ↑ {formatBytesSmart(Number(c.upload ?? 0))} / ↓{' '}
+                      {formatBytesSmart(Number(c.download ?? 0))}
+                    </td>
+                    <td className="connCloseCell">
+                      <button
+                        type="button"
+                        className="connCloseBtn"
+                        title={t('ui.connections.close')}
+                        aria-label={t('ui.connections.close')}
+                        onClick={() => onClose([c.id])}
+                      >
+                        ✕
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

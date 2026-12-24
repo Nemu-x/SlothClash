@@ -217,17 +217,13 @@ func fetchSubscriptionPeekHeaders(ctx context.Context, norm, userAgent string, c
 	runtimecfg.ApplyIdentityHeaders(req, client)
 
 	httpClient := &http.Client{
-		Timeout: 22 * time.Second,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) >= runtimecfg.SubscriptionMaxRedirects {
-				return runtimecfg.ErrTooManyRedirects
-			}
-			return nil
-		},
+		Timeout:       22 * time.Second,
+		CheckRedirect: runtimecfg.CheckSubscriptionRedirect,
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		err = runtimecfg.HideSubscriptionURL(err, req.URL)
 		out.LastError = err.Error()
 		return out, err
 	}

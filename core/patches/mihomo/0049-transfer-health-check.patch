@@ -1,0 +1,915 @@
+SlothClash core patch 0049: health checks that read a body (min-bytes, stall).
+
+A delay test sends a HEAD and passes on the headers, so a node that answers
+generate_204 and then freezes every download stays "alive" in url-test and
+fallback groups. A health check may now ask for data:
+
+  health-check: { url: https://..., interval: 300, min-bytes: 65536, stall: 3000 }
+
+and the same two keys on url-test / fallback / load-balance groups. Such a
+check is the transfer test of 0025, moved from hub/route to adapter.Transfer so
+that there is one engine. Without min-bytes nothing changes.
+
+Bounds: min-bytes at most 1 MiB, 8 transfers at a time in the whole core, one
+per proxy and check every 30 s, the timeout of the check covers the transfer.
+A cancelled check records nothing.
+
+The problem and the option come from Rerowros/veles (02c91175); the engine is
+this series' own.
+
+Tests: adapter/outboundgroup (a node that passes generate_204 and stalls loses
+to a slower working one, stall, deadline, cancel, limits), hub/route (0025).
+
+diff --git a/adapter/adapter.go b/adapter/adapter.go
+index 422232b3..6f24dc0c 100644
+--- a/adapter/adapter.go
++++ b/adapter/adapter.go
+@@ -3,6 +3,7 @@ package adapter
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"net"
+ 	"net/url"
+@@ -165,8 +166,12 @@ func (p *Proxy) MarshalJSON() ([]byte, error) {
+ // implements C.Proxy
+ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (t uint16, err error) {
+ 	var satisfied bool
++	var canceled bool // SlothClash core patch 0049
+ 
+ 	defer func() {
++		if canceled {
++			return // a check that was called off says nothing about the proxy
++		}
+ 		alive := err == nil
+ 		record := C.DelayHistory{Time: time.Now()}
+ 		if alive {
+@@ -199,6 +204,12 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 
+ 	}()
+ 
++	if check, ok := parseTransferCheck(url); ok { // SlothClash core patch 0049
++		t, satisfied, err = check.run(ctx, p, expectedStatus)
++		canceled = err != nil && errors.Is(ctx.Err(), context.Canceled)
++		return
++	}
++
+ 	unifiedDelay := UnifiedDelay.Load()
+ 
+ 	addr, err := urlToMetadata(url)
+diff --git a/adapter/outboundgroup/groupbase.go b/adapter/outboundgroup/groupbase.go
+index eed45e0d..dcd3d7f2 100644
+--- a/adapter/outboundgroup/groupbase.go
++++ b/adapter/outboundgroup/groupbase.go
+@@ -8,6 +8,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/adapter/outbound"
+ 	"github.com/metacubex/mihomo/common/atomic"
+ 	"github.com/metacubex/mihomo/common/utils"
+@@ -243,14 +244,18 @@ func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus uti
+ 		proxy := proxy
+ 		wg.Add(1)
+ 		go func() {
++			defer wg.Done()
++			release, ok := adapter.AcquireTransfer(ctx, url) // SlothClash core patch 0049
++			if !ok {
++				return
++			}
++			defer release()
+ 			delay, err := proxy.URLTest(ctx, url, expectedStatus)
+ 			if err == nil {
+ 				lock.Lock()
+ 				mp[proxy.Name()] = delay
+ 				lock.Unlock()
+ 			}
+-
+-			wg.Done()
+ 		}()
+ 	}
+ 	wg.Wait()
+diff --git a/adapter/outboundgroup/parser.go b/adapter/outboundgroup/parser.go
+index b5e0ca0f..5fb40ed1 100644
+--- a/adapter/outboundgroup/parser.go
++++ b/adapter/outboundgroup/parser.go
+@@ -7,6 +7,7 @@ import (
+ 
+ 	"github.com/dlclark/regexp2"
+ 
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/adapter/provider"
+ 	"github.com/metacubex/mihomo/common/structure"
+ 	"github.com/metacubex/mihomo/common/utils"
+@@ -43,6 +44,8 @@ type GroupCommonOption struct {
+ 	IncludeAllProviders bool     `group:"include-all-providers,omitempty"`
+ 	Hidden              bool     `group:"hidden,omitempty"`
+ 	Icon                string   `group:"icon,omitempty"`
++	MinBytes            int64    `group:"min-bytes,omitempty"` // SlothClash core patch 0049
++	Stall               int      `group:"stall,omitempty"`     // SlothClash core patch 0049, ms
+ }
+ 
+ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string) (ProxyGroup, error) {
+@@ -150,6 +153,9 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
+ 		return chain, nil
+ 	}
+ 
++	// SlothClash core patch 0049: the check that reads a body is the group's url with the parameters in it
++	groupOption.URL = adapter.TransferCheckURL(groupName, groupOption.URL, groupOption.MinBytes, groupOption.Stall, groupOption.TestTimeout)
++
+ 	if len(groupOption.Use) != 0 {
+ 		PDs, err := getProviders(providersMap, groupOption.Use)
+ 		if err != nil {
+diff --git a/adapter/outboundgroup/transfer_test.go b/adapter/outboundgroup/transfer_test.go
+new file mode 100644
+index 00000000..e5d25f31
+--- /dev/null
++++ b/adapter/outboundgroup/transfer_test.go
+@@ -0,0 +1,262 @@
++package outboundgroup
++
++// SlothClash core patch 0049: groups with min-bytes / stall. The server freeze
++// setup follows Rerowros/veles adapter/outboundgroup/transfer_groups_test.go
++// (GPL-3.0).
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"math/big"
++	"net"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/ca"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++	"github.com/metacubex/tls"
++)
++
++type localAdapter struct {
++	*outbound.Base
++	address string
++	dials   atomic.Int32
++	open    atomic.Int32
++	peak    *atomic.Int32
++}
++
++type countedConn struct {
++	net.Conn
++	closed atomic.Bool
++	done   func()
++}
++
++func (c *countedConn) Close() error {
++	if c.closed.CompareAndSwap(false, true) {
++		c.done()
++	}
++	return c.Conn.Close()
++}
++
++func (a *localAdapter) DialContext(ctx context.Context, _ *C.Metadata) (C.Conn, error) {
++	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", a.address)
++	if err != nil {
++		return nil, err
++	}
++	a.dials.Add(1)
++	if a.peak != nil {
++		now := a.open.Add(1)
++		for old := a.peak.Load(); now > old && !a.peak.CompareAndSwap(old, now); old = a.peak.Load() {
++		}
++		conn = &countedConn{Conn: conn, done: func() { a.open.Add(-1) }}
++	}
++	return outbound.NewConn(conn, a), nil
++}
++
++func testCertificate(t *testing.T) tls.Certificate {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	cert := &x509.Certificate{SerialNumber: big.NewInt(49), Subject: pkix.Name{CommonName: "transfer-check"}, DNSNames: []string{"transfer.test"},
++		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
++		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
++	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = ca.AddCertificate(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))); err != nil {
++		t.Fatal(err)
++	}
++	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
++
++// node is a proxy to a server that answers HEAD with 204 like generate_204
++// does, waits delay before a GET, and freezes its body after freeze bytes (0 =
++// never).
++func node(t *testing.T, name string, cert tls.Certificate, delay time.Duration, freeze int) (C.Proxy, *localAdapter) {
++	t.Helper()
++	release := make(chan struct{})
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == http.MethodHead {
++			w.WriteHeader(http.StatusNoContent)
++			return
++		}
++		time.Sleep(delay)
++		body := []byte(strings.Repeat("x", 200_000))
++		if freeze > 0 {
++			_, _ = w.Write(body[:freeze])
++			w.(http.Flusher).Flush()
++			select {
++			case <-release:
++			case <-r.Context().Done():
++			}
++			return
++		}
++		_, _ = w.Write(body)
++	}))
++	server.EnableHTTP2 = true
++	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
++	server.StartTLS()
++	t.Cleanup(func() { close(release); server.Close() })
++	local := &localAdapter{Base: outbound.NewBase(outbound.BaseOption{Name: name, Type: C.Vless}), address: server.Listener.Addr().String()}
++	return adapter.NewProxy(local), local
++}
++
++func parseGroup(t *testing.T, config map[string]any, nodes ...C.Proxy) (ProxyGroup, P.ProxyProvider) {
++	t.Helper()
++	proxies := map[string]C.Proxy{"COMPATIBLE": adapter.NewProxy(outbound.NewCompatible())}
++	var names []string
++	for _, n := range nodes {
++		proxies[n.Name()] = n
++		names = append(names, n.Name())
++	}
++	config["name"], config["proxies"] = "GROUP", names
++	providers := map[string]P.ProxyProvider{}
++	g, err := ParseProxyGroup(config, proxies, providers, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = providers["GROUP"].(interface{ Close() error }).Close() })
++	return g, providers["GROUP"]
++}
++
++const testURL = "https://transfer.test/file"
++
++func selected(g ProxyGroup) string { return g.Unwrap(&C.Metadata{}, false).Name() }
++
++// The case the option is for: the first node answers generate_204 and freezes
++// a real download. The stock check keeps it, the transfer check leaves it.
++func TestTransferCheckLeavesFrozenNode(t *testing.T) {
++	cert := testCertificate(t)
++	for _, kind := range []string{"fallback", "url-test"} {
++		for _, transfer := range []bool{false, true} {
++			frozen, _ := node(t, "frozen", cert, 0, 16_000)
++			good, _ := node(t, "good", cert, 60*time.Millisecond, 0)
++			config := map[string]any{"type": kind, "url": testURL, "interval": 300, "timeout": 3000}
++			want := "frozen"
++			if transfer {
++				config["min-bytes"], config["stall"] = 65536, 300
++				want = "good"
++			} else if kind == "url-test" {
++				continue // both answer HEAD at once, either may win
++			}
++			g, pd := parseGroup(t, config, frozen, good)
++			pd.HealthCheck()
++			if got := selected(g); got != want {
++				t.Errorf("%s, transfer %v: %s selected, want %s", kind, transfer, got, want)
++			}
++		}
++	}
++}
++
++func TestTransferCheckRecoversAndIsThrottled(t *testing.T) {
++	cert := testCertificate(t)
++	p, local := node(t, "node", cert, 0, 0)
++	_, pd := parseGroup(t, map[string]any{"type": "fallback", "url": testURL, "interval": 300, "min-bytes": 65536}, p)
++	pd.HealthCheck()
++	time.Sleep(1100 * time.Millisecond) // the provider merges checks within a second
++	pd.HealthCheck()
++	if got := local.dials.Load(); got != 1 {
++		t.Errorf("%d transfers, want 1: a second check came within TransferMinPeriod", got)
++	}
++}
++
++func TestTransferCheckTimeoutAndCancel(t *testing.T) {
++	cert := testCertificate(t)
++	url := adapter.TransferCheckURL("test", testURL, 65536, 2000, 5000)
++
++	p, _ := node(t, "slow", cert, 0, 16_000)
++	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++	defer cancel()
++	start := time.Now()
++	if _, err := p.URLTest(ctx, url, nil); err == nil || time.Since(start) > 1500*time.Millisecond {
++		t.Errorf("timeout: %v after %v", err, time.Since(start))
++	}
++	if p.AliveForTestUrl(url) {
++		t.Error("a check that timed out must mark the node dead")
++	}
++
++	p, _ = node(t, "canceled", cert, 0, 16_000)
++	ctx, cancel = context.WithCancel(context.Background())
++	time.AfterFunc(100*time.Millisecond, cancel)
++	start = time.Now()
++	if _, err := p.URLTest(ctx, url, nil); err == nil || time.Since(start) > 1500*time.Millisecond {
++		t.Errorf("cancel: %v after %v", err, time.Since(start))
++	}
++	if !p.AliveForTestUrl(url) || len(p.ExtraDelayHistories()) != 0 {
++		t.Error("a cancelled check must leave no verdict")
++	}
++}
++
++// A group delay test over many nodes keeps to the transfer slots.
++func TestTransferCheckConcurrency(t *testing.T) {
++	cert := testCertificate(t)
++	first, local := node(t, "node-0", cert, 30*time.Millisecond, 0)
++	var peak atomic.Int32
++	local.peak = &peak
++	nodes := []C.Proxy{first}
++	for i := 1; i < 30; i++ {
++		nodes = append(nodes, adapter.NewProxy(&sharedNode{localAdapter: local, name: "node-" + string(rune('a'+i))}))
++	}
++	g, _ := parseGroup(t, map[string]any{"type": "select", "url": testURL, "min-bytes": 65536}, nodes...)
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++	defer cancel()
++	got, err := g.(interface {
++		URLTest(context.Context, string, utils.IntRanges[uint16]) (map[string]uint16, error)
++	}).URLTest(ctx, adapter.TransferCheckURL("test", testURL, 65536, 0, 0), nil)
++	if err != nil || len(got) != len(nodes) {
++		t.Errorf("%d of %d passed: %v", len(got), len(nodes), err)
++	}
++	if peak.Load() > 8 {
++		t.Errorf("%d transfers at once", peak.Load())
++	}
++}
++
++type sharedNode struct {
++	*localAdapter
++	name string
++}
++
++func (s *sharedNode) Name() string { return s.name }
++
++func TestTransferCheckURL(t *testing.T) {
++	for _, c := range []struct {
++		url            string
++		minBytes       int64
++		stall, timeout int
++		transfer       bool
++	}{
++		{testURL, 0, 500, 0, false}, // off by default, stall alone changes nothing
++		{testURL, 65536, 0, 0, true},
++		{testURL, 1 << 30, 1, 0, true}, // clamped
++		{testURL, -1, 0, 0, false},
++		{"http://transfer.test/file", 65536, 0, 0, false},
++		{"", 65536, 0, 0, false},
++	} {
++		got := adapter.TransferCheckURL("test", c.url, c.minBytes, c.stall, c.timeout)
++		if adapter.IsTransferCheck(got) != c.transfer || !c.transfer && got != c.url {
++			t.Errorf("%+v -> %q", c, got)
++		}
++	}
++	for _, bad := range []string{testURL + "#x", testURL + "#sloth-transfer=", testURL + "#sloth-transfer=99999999,100", testURL + "#sloth-transfer=1,-5"} {
++		if adapter.IsTransferCheck(bad) {
++			t.Errorf("%s is taken for a transfer check", bad)
++		}
++	}
++}
+diff --git a/adapter/provider/healthcheck.go b/adapter/provider/healthcheck.go
+index ba484a8c..82977600 100644
+--- a/adapter/provider/healthcheck.go
++++ b/adapter/provider/healthcheck.go
+@@ -6,6 +6,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/common/atomic"
+ 	"github.com/metacubex/mihomo/common/singledo"
+ 	"github.com/metacubex/mihomo/common/utils"
+@@ -194,6 +195,15 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
+ 
+ 		p := proxy
+ 		b.Go(func() error {
++			// SlothClash core patch 0049: bound what a check that reads a body costs
++			if adapter.TransferCheckedRecently(p, url) {
++				return nil
++			}
++			release, ok := adapter.AcquireTransfer(hc.ctx, url)
++			if !ok {
++				return nil
++			}
++			defer release()
+ 			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
+ 			defer cancel()
+ 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
+diff --git a/adapter/provider/parser.go b/adapter/provider/parser.go
+index 5d017935..dd72ea4d 100644
+--- a/adapter/provider/parser.go
++++ b/adapter/provider/parser.go
+@@ -5,6 +5,7 @@ import (
+ 	"fmt"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/common/structure"
+ 	"github.com/metacubex/mihomo/common/utils"
+ 	"github.com/metacubex/mihomo/component/resource"
+@@ -23,6 +24,8 @@ type healthCheckSchema struct {
+ 	TestTimeout    int    `provider:"timeout,omitempty"`
+ 	Lazy           bool   `provider:"lazy,omitempty"`
+ 	ExpectedStatus string `provider:"expected-status,omitempty"`
++	MinBytes       int64  `provider:"min-bytes,omitempty"` // SlothClash core patch 0049
++	Stall          int    `provider:"stall,omitempty"`     // SlothClash core patch 0049, ms
+ }
+ 
+ type proxyProviderSchema struct {
+@@ -61,6 +64,8 @@ func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel) (P
+ 		return nil, err
+ 	}
+ 
++	schema.HealthCheck.URL = adapter.TransferCheckURL(name, schema.HealthCheck.URL, schema.HealthCheck.MinBytes, schema.HealthCheck.Stall, schema.HealthCheck.TestTimeout)
++
+ 	var hcInterval uint
+ 	if schema.HealthCheck.Enable {
+ 		if schema.HealthCheck.Interval == 0 {
+diff --git a/adapter/transfer.go b/adapter/transfer.go
+new file mode 100644
+index 00000000..be9d9d6d
+--- /dev/null
++++ b/adapter/transfer.go
+@@ -0,0 +1,273 @@
++package adapter
++
++// SlothClash core patch 0049: min-bytes / stall of a group or of a provider's
++// health-check, a health check that reads a response body.
++//
++// The stock check is one HEAD: it passes once the response headers arrive. A
++// network that lets a connection through and freezes it after the first tens of
++// kilobytes passes it, so url-test and fallback keep choosing a node that loads
++// nothing. With min-bytes the check is a GET that must deliver that much of the
++// body with no pause longer than stall.
++//
++// The core identifies a health check by its URL: results are stored per URL and
++// groups ask for them by URL. The two parameters travel in the fragment of that
++// URL, which is never sent to a server, so a transfer check has results of its
++// own and url-test, fallback, load-balance, providers and the delay API work on
++// it unchanged. The engine is the one of GET /proxies/{name}/transfer (0025).
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/url"
++	"strings"
++	"sync/atomic"
++	"time"
++
++	"github.com/metacubex/mihomo/common/utils"
++	"github.com/metacubex/mihomo/component/ca"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/log"
++
++	"github.com/metacubex/http"
++)
++
++const (
++	// TransferMaxBytes bounds the body one test reads.
++	TransferMaxBytes = 1 << 20
++	// TransferDefaultStall is the longest pause between body reads.
++	TransferDefaultStall = 3 * time.Second
++	TransferMinStall     = 100 * time.Millisecond
++
++	// transferParallel is how many health checks transfer at once, over every
++	// group and provider, so they do not compete with the user's traffic.
++	transferParallel = 8
++	// TransferMinPeriod is the shortest time between two transfer checks of
++	// the same proxy and URL, however often the check is triggered.
++	TransferMinPeriod = 30 * time.Second
++
++	transferDefaultTimeout = 5000 // ms, as provider.NewHealthCheck
++	transferFragment       = "sloth-transfer="
++)
++
++var (
++	ErrTransferStalled = errors.New("transfer stalled")
++	ErrTransferStatus  = errors.New("did not match the expected status")
++)
++
++// TransferResult describes a transfer; Bytes is set for a failed one too.
++// Delay is comparable to the delay test's: the time until the response headers.
++type TransferResult struct {
++	Delay    int64  `json:"delay"`   // ms until the response headers
++	Elapsed  int64  `json:"elapsed"` // ms until the body was read
++	Bytes    int64  `json:"bytes"`
++	Status   int    `json:"status"`
++	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
++}
++
++// TransferCheckURL returns the health check URL that carries minBytes and stall
++// (ms, 0 = default). With minBytes 0 it is rawURL. Values that cannot work are
++// logged for owner and leave the stock check in place, so a config never fails
++// over them.
++func TransferCheckURL(owner, rawURL string, minBytes int64, stall, timeout int) string {
++	if minBytes == 0 {
++		return rawURL
++	}
++	target, err := url.Parse(strings.TrimSpace(rawURL))
++	switch {
++	case minBytes < 0:
++		log.Warnln("[%s] min-bytes %d is negative, using the plain health check", owner, minBytes)
++		return rawURL
++	case err != nil || target.Scheme != "https" || target.Hostname() == "":
++		log.Warnln("[%s] min-bytes needs an https url of its own that returns a body, using the plain health check", owner)
++		return rawURL
++	case minBytes > TransferMaxBytes:
++		log.Warnln("[%s] min-bytes %d lowered to %d", owner, minBytes, TransferMaxBytes)
++		minBytes = TransferMaxBytes
++	}
++	if timeout <= 0 {
++		timeout = transferDefaultTimeout
++	}
++	if stall == 0 {
++		stall = int(TransferDefaultStall.Milliseconds())
++	}
++	if min := int(TransferMinStall.Milliseconds()); stall < min {
++		log.Warnln("[%s] stall %d raised to %d ms", owner, stall, min)
++		stall = min
++	}
++	if stall > timeout {
++		stall = timeout
++	}
++	target.Fragment, target.RawFragment = fmt.Sprintf("%s%d,%d", transferFragment, minBytes, stall), ""
++	return target.String()
++}
++
++type transferCheck struct {
++	target   *url.URL
++	minBytes int64
++	stall    time.Duration
++}
++
++// parseTransferCheck undoes TransferCheckURL; ok is false for any other URL.
++func parseTransferCheck(rawURL string) (check transferCheck, ok bool) {
++	if !strings.Contains(rawURL, "#"+transferFragment) {
++		return check, false
++	}
++	target, err := url.Parse(rawURL)
++	if err != nil {
++		return check, false
++	}
++	var stall int64
++	if n, _ := fmt.Sscanf(target.Fragment, transferFragment+"%d,%d", &check.minBytes, &stall); n != 2 ||
++		check.minBytes < 1 || check.minBytes > TransferMaxBytes || stall < 1 || stall > int64(time.Hour/time.Millisecond) {
++		return check, false
++	}
++	target.Fragment, target.RawFragment = "", ""
++	check.target, check.stall = target, time.Duration(stall)*time.Millisecond
++	return check, true
++}
++
++// IsTransferCheck reports whether a health check URL reads a body.
++func IsTransferCheck(rawURL string) bool {
++	_, ok := parseTransferCheck(rawURL)
++	return ok
++}
++
++var transferSlots = make(chan struct{}, transferParallel)
++
++// AcquireTransfer takes one of the transferParallel slots when rawURL is a
++// transfer check, and returns at once for any other URL. Take it before the
++// timeout of the check starts. ok is false when ctx ended first.
++func AcquireTransfer(ctx context.Context, rawURL string) (release func(), ok bool) {
++	if !IsTransferCheck(rawURL) {
++		return func() {}, true
++	}
++	select {
++	case transferSlots <- struct{}{}:
++		return func() { <-transferSlots }, true
++	case <-ctx.Done():
++		return nil, false
++	}
++}
++
++// TransferCheckedRecently reports whether rawURL is a transfer check that p
++// finished less than TransferMinPeriod ago.
++func TransferCheckedRecently(p C.Proxy, rawURL string) bool {
++	if !IsTransferCheck(rawURL) {
++		return false
++	}
++	h, ok := p.(interface {
++		DelayHistoryForTestUrl(url string) []C.DelayHistory
++	})
++	if !ok {
++		return false
++	}
++	last := h.DelayHistoryForTestUrl(rawURL)
++	return len(last) != 0 && time.Since(last[len(last)-1].Time) < TransferMinPeriod
++}
++
++// run is the transfer form of URLTest: the same delay, and satisfied false for
++// a status the check does not expect.
++func (c transferCheck) run(ctx context.Context, p C.ProxyAdapter, expected utils.IntRanges[uint16]) (delay uint16, satisfied bool, err error) {
++	out, err := Transfer(ctx, p, c.target, expected, c.minBytes, c.minBytes, c.stall)
++	if out.Delay > 0xfffe {
++		out.Delay = 0xfffe // 0xffff means dead
++	}
++	delay = uint16(out.Delay)
++	if errors.Is(err, ErrTransferStatus) {
++		return delay, false, nil
++	}
++	return delay, err == nil, err
++}
++
++// Transfer runs one transfer test through p. The certificate is verified
++// against the system roots for the URL's host, redirects are not followed.
++func Transfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (TransferResult, error) {
++	var out TransferResult
++	port := target.Port()
++	if port == "" {
++		port = "443"
++	}
++	var metadata C.Metadata
++	if err := metadata.SetRemoteAddress(net.JoinHostPort(target.Hostname(), port)); err != nil {
++		return out, err
++	}
++	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
++	if err != nil {
++		return out, err
++	}
++	transport := &http.Transport{
++		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++			m := metadata
++			return p.DialContext(ctx, &m)
++		},
++		TLSClientConfig:     tlsConfig,
++		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
++		DisableKeepAlives:   true,
++		DisableCompression:  true, // count the bytes the network carried
++		TLSHandshakeTimeout: 10 * time.Second,
++	}
++	defer transport.CloseIdleConnections()
++	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++
++	// A stall cancels the request; stalled tells it from the caller's deadline.
++	reqCtx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
++	if err != nil {
++		return out, err
++	}
++	req.Header.Set("Accept-Encoding", "identity")
++
++	start := time.Now()
++	resp, err := client.Do(req)
++	if err != nil {
++		return out, err
++	}
++	defer resp.Body.Close()
++	out.Delay = transferMS(time.Since(start))
++	out.Status, out.Protocol = resp.StatusCode, resp.Proto
++	if expected != nil && !expected.Check(uint16(resp.StatusCode)) {
++		return out, fmt.Errorf("HTTP %d %w", resp.StatusCode, ErrTransferStatus)
++	}
++
++	var stalled atomic.Bool
++	watchdog := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
++	defer watchdog.Stop()
++	buf := make([]byte, 32<<10)
++	for out.Bytes < maxBytes {
++		chunk := buf
++		if rest := maxBytes - out.Bytes; rest < int64(len(chunk)) {
++			chunk = chunk[:rest]
++		}
++		n, readErr := resp.Body.Read(chunk)
++		if n > 0 {
++			out.Bytes += int64(n)
++			watchdog.Reset(stall)
++		}
++		if readErr == io.EOF {
++			if out.Bytes < minBytes {
++				return out, fmt.Errorf("body ended after %d bytes, min-bytes is %d", out.Bytes, minBytes)
++			}
++			break
++		}
++		if readErr != nil {
++			if stalled.Load() {
++				return out, fmt.Errorf("%w after %d bytes: nothing arrived for %d ms", ErrTransferStalled, out.Bytes, stall.Milliseconds())
++			}
++			return out, fmt.Errorf("after %d bytes: %w", out.Bytes, readErr)
++		}
++	}
++	out.Elapsed = transferMS(time.Since(start))
++	return out, nil
++}
++
++// transferMS is d in milliseconds, at least 1 so that success never reads as 0.
++func transferMS(d time.Duration) int64 {
++	if ms := d.Milliseconds(); ms > 1 {
++		return ms
++	}
++	return 1
++}
+diff --git a/hub/route/proxy_transfer.go b/hub/route/proxy_transfer.go
+index c1cd7d0f..0eea50c2 100644
+--- a/hub/route/proxy_transfer.go
++++ b/hub/route/proxy_transfer.go
+@@ -14,6 +14,9 @@ package route
+ // longer than stall ms between reads. A stall reports how many bytes got
+ // through.
+ //
++// The engine is adapter.Transfer (moved there by 0049, whose health check uses
++// the same one).
++//
+ // Remove when the client no longer needs transfer-level probes; no upstream
+ // issue is claimed.
+ 
+@@ -21,52 +24,28 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
+-	"io"
+-	"net"
+ 	"net/url"
+ 	"strconv"
+-	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/metacubex/chi/render"
+ 	"github.com/metacubex/http"
++	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/common/utils"
+-	"github.com/metacubex/mihomo/component/ca"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ )
+ 
+ const (
+ 	// transferMaxBytes bounds the body read: max-bytes and its default.
+-	transferMaxBytes = 1 << 20
++	transferMaxBytes = adapter.TransferMaxBytes
+ 	// transferMaxTimeout bounds the whole test.
+ 	transferMaxTimeout = 60 * time.Second
+ 	// transferDefaultStall is the longest pause between body reads.
+-	transferDefaultStall = 3 * time.Second
+-	transferMinStall     = 100 * time.Millisecond
++	transferDefaultStall = adapter.TransferDefaultStall
++	transferMinStall     = adapter.TransferMinStall
+ )
+ 
+-// transferResult is the success response. Delay is comparable to the delay
+-// test's: the time until the response headers.
+-type transferResult struct {
+-	Delay    int64  `json:"delay"`   // ms until the response headers
+-	Elapsed  int64  `json:"elapsed"` // ms until the body was read
+-	Bytes    int64  `json:"bytes"`
+-	Status   int    `json:"status"`
+-	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
+-}
+-
+-// transferError is a failed test; Bytes is how much of the body arrived.
+-type transferError struct {
+-	err   error
+-	bytes int64
+-}
+-
+-func (e *transferError) Error() string { return e.err.Error() }
+-func (e *transferError) Unwrap() error { return e.err }
+-
+-var errTransferStalled = errors.New("transfer stalled")
+-
+ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 	query := r.URL.Query()
+ 	bad := func(format string, v ...any) {
+@@ -121,111 +100,16 @@ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+ 	defer cancel()
+ 
+-	out, err := proxyTransfer(ctx, proxy, target, expected, minBytes, maxBytes, stall)
++	out, err := adapter.Transfer(ctx, proxy, target, expected, minBytes, maxBytes, stall)
+ 	if err == nil {
+ 		render.JSON(w, r, out)
+ 		return
+ 	}
+-	var got int64
+-	var te *transferError
+-	if errors.As(err, &te) {
+-		got = te.bytes
+-	}
+ 	status, message := http.StatusServiceUnavailable, err.Error()
+-	if ctx.Err() != nil && !errors.Is(err, errTransferStalled) {
++	if ctx.Err() != nil && !errors.Is(err, adapter.ErrTransferStalled) {
+ 		status, message = http.StatusGatewayTimeout, fmt.Sprintf("transfer test timed out after %d ms: %v", timeoutMS, err)
+ 	}
+ 	log.Warnln("Transfer test for %s failed: %s", proxy.Name(), message)
+ 	render.Status(r, status)
+-	render.JSON(w, r, render.M{"message": message, "bytes": got})
+-}
+-
+-// proxyTransfer runs one transfer test through p. The certificate is verified
+-// against the system roots for the URL's host, redirects are not followed.
+-func proxyTransfer(ctx context.Context, p C.Proxy, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (transferResult, error) {
+-	var out transferResult
+-	port := target.Port()
+-	if port == "" {
+-		port = "443"
+-	}
+-	var metadata C.Metadata
+-	if err := metadata.SetRemoteAddress(net.JoinHostPort(target.Hostname(), port)); err != nil {
+-		return out, err
+-	}
+-	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
+-	if err != nil {
+-		return out, err
+-	}
+-	transport := &http.Transport{
+-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+-			m := metadata
+-			return p.DialContext(ctx, &m)
+-		},
+-		TLSClientConfig:     tlsConfig,
+-		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
+-		DisableKeepAlives:   true,
+-		DisableCompression:  true, // count the bytes the network carried
+-		TLSHandshakeTimeout: 10 * time.Second,
+-	}
+-	defer transport.CloseIdleConnections()
+-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+-
+-	// A stall cancels the request; stalled tells it from the caller's deadline.
+-	reqCtx, cancel := context.WithCancel(ctx)
+-	defer cancel()
+-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
+-	if err != nil {
+-		return out, err
+-	}
+-	req.Header.Set("Accept-Encoding", "identity")
+-
+-	start := time.Now()
+-	resp, err := client.Do(req)
+-	if err != nil {
+-		return out, err
+-	}
+-	defer resp.Body.Close()
+-	out.Delay = transferMS(time.Since(start))
+-	out.Status, out.Protocol = resp.StatusCode, resp.Proto
+-	if expected != nil && !expected.Check(uint16(resp.StatusCode)) {
+-		return out, fmt.Errorf("HTTP %d did not match the expected status", resp.StatusCode)
+-	}
+-
+-	var stalled atomic.Bool
+-	watchdog := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
+-	defer watchdog.Stop()
+-	buf := make([]byte, 32<<10)
+-	for out.Bytes < maxBytes {
+-		chunk := buf
+-		if rest := maxBytes - out.Bytes; rest < int64(len(chunk)) {
+-			chunk = chunk[:rest]
+-		}
+-		n, readErr := resp.Body.Read(chunk)
+-		if n > 0 {
+-			out.Bytes += int64(n)
+-			watchdog.Reset(stall)
+-		}
+-		if readErr == io.EOF {
+-			if out.Bytes < minBytes {
+-				return out, &transferError{fmt.Errorf("body ended after %d bytes, min-bytes is %d", out.Bytes, minBytes), out.Bytes}
+-			}
+-			break
+-		}
+-		if readErr != nil {
+-			if stalled.Load() {
+-				return out, &transferError{fmt.Errorf("%w after %d bytes: nothing arrived for %d ms", errTransferStalled, out.Bytes, stall.Milliseconds()), out.Bytes}
+-			}
+-			return out, &transferError{fmt.Errorf("after %d bytes: %w", out.Bytes, readErr), out.Bytes}
+-		}
+-	}
+-	out.Elapsed = transferMS(time.Since(start))
+-	return out, nil
+-}
+-
+-// transferMS is d in milliseconds, at least 1 so that success never reads as 0.
+-func transferMS(d time.Duration) int64 {
+-	if ms := d.Milliseconds(); ms > 1 {
+-		return ms
+-	}
+-	return 1
++	render.JSON(w, r, render.M{"message": message, "bytes": out.Bytes})
+ }

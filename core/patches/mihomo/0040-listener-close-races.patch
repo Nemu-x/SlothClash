@@ -13,7 +13,7 @@ Own code (SlothClash), GPL-3.0 like mihomo. Test:
 listener/close_race_test.go (fails under -race without the change).
 
 diff --git a/listener/anytls/server.go b/listener/anytls/server.go
-index c5c6060..1999f60 100644
+index c5c60609..1999f607 100644
 --- a/listener/anytls/server.go
 +++ b/listener/anytls/server.go
 @@ -30,7 +30,7 @@ import (
@@ -45,7 +45,7 @@ index c5c6060..1999f60 100644
  		err := lis.Close()
 diff --git a/listener/close_race_test.go b/listener/close_race_test.go
 new file mode 100644
-index 0000000..df6fb4b
+index 00000000..df6fb4b3
 --- /dev/null
 +++ b/listener/close_race_test.go
 @@ -0,0 +1,129 @@
@@ -179,7 +179,7 @@ index 0000000..df6fb4b
 +	}
 +}
 diff --git a/listener/http/server.go b/listener/http/server.go
-index 5a7a469..ad0b33a 100644
+index 5a7a4694..ad0b33a5 100644
 --- a/listener/http/server.go
 +++ b/listener/http/server.go
 @@ -4,6 +4,7 @@ import (
@@ -218,7 +218,7 @@ index 5a7a469..ad0b33a 100644
  				}
  				continue
 diff --git a/listener/mixed/mixed.go b/listener/mixed/mixed.go
-index 18a260e..6e465b9 100644
+index 18a260e4..6e465b94 100644
 --- a/listener/mixed/mixed.go
 +++ b/listener/mixed/mixed.go
 @@ -4,6 +4,7 @@ import (
@@ -257,7 +257,7 @@ index 18a260e..6e465b9 100644
  				}
  				continue
 diff --git a/listener/redir/tcp.go b/listener/redir/tcp.go
-index 4736318..a05fb03 100644
+index 47363182..a05fb03f 100644
 --- a/listener/redir/tcp.go
 +++ b/listener/redir/tcp.go
 @@ -2,6 +2,7 @@ package redir
@@ -296,7 +296,7 @@ index 4736318..a05fb03 100644
  				}
  				continue
 diff --git a/listener/shadowquic/server.go b/listener/shadowquic/server.go
-index 36b84f5..3ef87dd 100644
+index 36b84f5a..3ef87dd9 100644
 --- a/listener/shadowquic/server.go
 +++ b/listener/shadowquic/server.go
 @@ -6,6 +6,7 @@ import (
@@ -335,7 +335,7 @@ index 36b84f5..3ef87dd 100644
  	for _, server := range l.servers {
  		if err := server.Close(); err != nil {
 diff --git a/listener/shadowsocks/tcp.go b/listener/shadowsocks/tcp.go
-index cf902c1..d7c73cb 100644
+index cf902c15..d7c73cba 100644
 --- a/listener/shadowsocks/tcp.go
 +++ b/listener/shadowsocks/tcp.go
 @@ -5,6 +5,7 @@ import (
@@ -374,7 +374,7 @@ index cf902c1..d7c73cb 100644
  	for _, lis := range l.listeners {
  		err := lis.Close()
 diff --git a/listener/shadowsocks/udp.go b/listener/shadowsocks/udp.go
-index 387cec8..5c30c4b 100644
+index 387cec87..5c30c4b6 100644
 --- a/listener/shadowsocks/udp.go
 +++ b/listener/shadowsocks/udp.go
 @@ -3,6 +3,7 @@ package shadowsocks
@@ -422,7 +422,7 @@ index 387cec8..5c30c4b 100644
  }
  
 diff --git a/listener/sing_shadowsocks/server.go b/listener/sing_shadowsocks/server.go
-index d9aeee1..812e0ff 100644
+index d9aeee16..812e0ff5 100644
 --- a/listener/sing_shadowsocks/server.go
 +++ b/listener/sing_shadowsocks/server.go
 @@ -7,6 +7,7 @@ import (
@@ -470,7 +470,7 @@ index d9aeee1..812e0ff 100644
  	for _, lis := range l.listeners {
  		err := lis.Close()
 diff --git a/listener/sing_vless/server.go b/listener/sing_vless/server.go
-index f9d6a0b..2e7a4a7 100644
+index ca8a8271..12d65bbb 100644
 --- a/listener/sing_vless/server.go
 +++ b/listener/sing_vless/server.go
 @@ -5,6 +5,7 @@ import (
@@ -490,7 +490,7 @@ index f9d6a0b..2e7a4a7 100644
  	config     LC.VlessServer
  	listeners  []net.Listener
  	service    *Service[string]
-@@ -285,7 +286,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
+@@ -289,7 +290,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
  			for {
  				c, err := l.Accept()
  				if err != nil {
@@ -499,7 +499,7 @@ index f9d6a0b..2e7a4a7 100644
  						break
  					}
  					continue
-@@ -300,7 +301,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
+@@ -304,7 +305,7 @@ func New(config LC.VlessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
  }
  
  func (l *Listener) Close() error {
@@ -509,7 +509,7 @@ index f9d6a0b..2e7a4a7 100644
  	for _, lis := range l.listeners {
  		err := lis.Close()
 diff --git a/listener/sing_vmess/server.go b/listener/sing_vmess/server.go
-index 156432b..10b86fc 100644
+index 52aceaf5..5d9584d4 100644
 --- a/listener/sing_vmess/server.go
 +++ b/listener/sing_vmess/server.go
 @@ -5,6 +5,7 @@ import (
@@ -538,7 +538,7 @@ index 156432b..10b86fc 100644
  
  	httpServer := http.Server{
  		IdleTimeout: 30 * time.Second,
-@@ -290,7 +291,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
+@@ -294,7 +295,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
  			for {
  				c, err := l.Accept()
  				if err != nil {
@@ -547,7 +547,7 @@ index 156432b..10b86fc 100644
  						break
  					}
  					continue
-@@ -305,7 +306,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
+@@ -309,7 +310,7 @@ func New(config LC.VmessServer, lc C.InboundListenConfig, tunnel C.Tunnel, addit
  }
  
  func (l *Listener) Close() error {
@@ -557,7 +557,7 @@ index 156432b..10b86fc 100644
  	for _, lis := range l.listeners {
  		err := lis.Close()
 diff --git a/listener/snell/server.go b/listener/snell/server.go
-index 0c68e14..a61c867 100644
+index e5a7be0c..fce7ca68 100644
 --- a/listener/snell/server.go
 +++ b/listener/snell/server.go
 @@ -11,6 +11,7 @@ import (
@@ -596,7 +596,7 @@ index 0c68e14..a61c867 100644
  	for _, ln := range l.listeners {
  		if err := ln.Close(); err != nil {
 diff --git a/listener/socks/tcp.go b/listener/socks/tcp.go
-index 9323919..41bbb6a 100644
+index 93239197..41bbb6ad 100644
 --- a/listener/socks/tcp.go
 +++ b/listener/socks/tcp.go
 @@ -5,6 +5,7 @@ import (
@@ -635,7 +635,7 @@ index 9323919..41bbb6a 100644
  				}
  				continue
 diff --git a/listener/socks/udp.go b/listener/socks/udp.go
-index 1963163..2acbf8b 100644
+index 19631636..2acbf8b8 100644
 --- a/listener/socks/udp.go
 +++ b/listener/socks/udp.go
 @@ -3,6 +3,7 @@ package socks
@@ -674,10 +674,10 @@ index 1963163..2acbf8b 100644
  				}
  				continue
 diff --git a/listener/sudoku/server.go b/listener/sudoku/server.go
-index 0e9371a..68ae359 100644
+index 11a8f1f1..c7de864b 100644
 --- a/listener/sudoku/server.go
 +++ b/listener/sudoku/server.go
-@@ -7,6 +7,7 @@ import (
+@@ -8,6 +8,7 @@ import (
  	"io"
  	"net"
  	"strings"
@@ -685,7 +685,7 @@ index 0e9371a..68ae359 100644
  	"time"
  
  	"github.com/metacubex/mihomo/adapter/inbound"
-@@ -25,7 +26,7 @@ import (
+@@ -31,7 +32,7 @@ import (
  type Listener struct {
  	listener  net.Listener
  	addr      string
@@ -694,16 +694,16 @@ index 0e9371a..68ae359 100644
  	protoConf sudoku.ProtocolConfig
  	tunnelSrv *sudoku.HTTPMaskTunnelServer
  	fallback  string
-@@ -47,7 +48,7 @@ func (l *Listener) Address() string {
+@@ -61,7 +62,7 @@ func (l *Listener) Address() string {
  
  // Close implements C.Listener
  func (l *Listener) Close() error {
 -	l.closed = true
 +	l.closed.Store(true)
+ 	var errs []error
  	if l.listener != nil {
- 		return l.listener.Close()
- 	}
-@@ -313,7 +314,7 @@ func New(config LC.SudokuServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
+ 		errs = append(errs, l.listener.Close())
+@@ -343,7 +344,7 @@ func New(config LC.SudokuServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
  		for {
  			c, err := l.Accept()
  			if err != nil {
@@ -713,7 +713,7 @@ index 0e9371a..68ae359 100644
  				}
  				continue
 diff --git a/listener/tproxy/tproxy.go b/listener/tproxy/tproxy.go
-index 25c8adf..d37616d 100644
+index 25c8adf7..d37616d7 100644
 --- a/listener/tproxy/tproxy.go
 +++ b/listener/tproxy/tproxy.go
 @@ -3,6 +3,7 @@ package tproxy
@@ -752,7 +752,7 @@ index 25c8adf..d37616d 100644
  				}
  				continue
 diff --git a/listener/tproxy/udp.go b/listener/tproxy/udp.go
-index fbc98f6..ab18e37 100644
+index fbc98f69..ab18e37d 100644
 --- a/listener/tproxy/udp.go
 +++ b/listener/tproxy/udp.go
 @@ -3,6 +3,7 @@ package tproxy
@@ -791,7 +791,7 @@ index fbc98f6..ab18e37 100644
  				}
  				continue
 diff --git a/listener/trojan/server.go b/listener/trojan/server.go
-index ff2fbd7..3a9a0bc 100644
+index a0f0e31c..1b48af5e 100644
 --- a/listener/trojan/server.go
 +++ b/listener/trojan/server.go
 @@ -6,6 +6,7 @@ import (
@@ -820,7 +820,7 @@ index ff2fbd7..3a9a0bc 100644
  
  	httpServer := http.Server{
  		IdleTimeout: 30 * time.Second,
-@@ -225,7 +226,7 @@ func New(config LC.TrojanServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
+@@ -229,7 +230,7 @@ func New(config LC.TrojanServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
  			for {
  				c, err := l.Accept()
  				if err != nil {
@@ -829,7 +829,7 @@ index ff2fbd7..3a9a0bc 100644
  						break
  					}
  					continue
-@@ -240,7 +241,7 @@ func New(config LC.TrojanServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
+@@ -244,7 +245,7 @@ func New(config LC.TrojanServer, lc C.InboundListenConfig, tunnel C.Tunnel, addi
  }
  
  func (l *Listener) Close() error {
@@ -839,7 +839,7 @@ index ff2fbd7..3a9a0bc 100644
  	for _, lis := range l.listeners {
  		err := lis.Close()
 diff --git a/listener/tuic/server.go b/listener/tuic/server.go
-index eb9469a..ad6447d 100644
+index eb9469a5..ad6447dd 100644
 --- a/listener/tuic/server.go
 +++ b/listener/tuic/server.go
 @@ -4,6 +4,7 @@ import (
@@ -887,7 +887,7 @@ index eb9469a..ad6447d 100644
  	for _, lis := range l.servers {
  		err := lis.Close()
 diff --git a/listener/tunnel/tcp.go b/listener/tunnel/tcp.go
-index 1f1c65b..9f9b18e 100644
+index 1f1c65b5..9f9b18ee 100644
 --- a/listener/tunnel/tcp.go
 +++ b/listener/tunnel/tcp.go
 @@ -4,6 +4,7 @@ import (
@@ -926,7 +926,7 @@ index 1f1c65b..9f9b18e 100644
  				}
  				continue
 diff --git a/listener/tunnel/udp.go b/listener/tunnel/udp.go
-index 1f14a1e..b6b1321 100644
+index 1f14a1e9..b6b1321e 100644
 --- a/listener/tunnel/udp.go
 +++ b/listener/tunnel/udp.go
 @@ -4,6 +4,7 @@ import (

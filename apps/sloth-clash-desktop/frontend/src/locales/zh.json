@@ -193,6 +193,14 @@
     "serviceUpdateBody": "特权辅助服务已过时（v{{version}}，需要 v{{expected}}+）。它包含重要的安全修复。",
     "serviceUpdateAdminHint": "重新安装需要管理员权限 — 请接受提示，或联系您的管理员。",
     "serviceUpdateAction": "更新服务",
+    "fingerprint": {
+      "title": "TLS 指纹",
+      "policy": "通用名称（chrome、firefox、auto）",
+      "modern": "现代：最新浏览器",
+      "compatibility": "兼容：与旧版本相同",
+      "unsupported": "内置内核不支持此设置。",
+      "hint": "决定配置中写有 “chrome” 或 “firefox” 的节点发送什么指纹。chrome133 等具体版本以及没有指纹的节点不受影响。如果节点无法连接，请切换到“兼容”。现代模式下，应用会通过请求头告知订阅服务商。"
+    },
     "reality": {
       "title": "REALITY",
       "mlkem": "ML-KEM 密钥交换 (X25519MLKEM768)",
@@ -647,7 +655,13 @@
       "rule": "规则",
       "traffic": "流量",
       "node": "节点",
-      "direct": "直连"
+      "direct": "直连",
+      "active": "活动",
+      "failed": "失败 ({{total}})",
+      "failedEmpty": "没有失败的连接。",
+      "clearFailed": "清空列表",
+      "time": "时间",
+      "reason": "原因"
     },
     "logs": {
       "title": "日志",
@@ -719,13 +733,15 @@
       "restartCoreHint": "终止 Mihomo 并重新启动。若已连接将自动重连。",
       "resetSubCache": "清除订阅缓存",
       "resetSubCacheHint": "下次刷新将强制重新从网络获取。",
-      "reextractBundled": "重新解包 geo",
-      "reextractBundledHint": "将打包的 geoip.dat / geosite.dat 重新写入 runtime 目录。",
-      "geoStatus": "打包的地理数据",
-      "geoStatusLead": "config.yaml 引用的本地 .dat 文件。",
-      "geoIpLabel": "geoip.dat",
-      "geoSiteLabel": "geosite.dat",
-      "geoNotExtracted": "尚未解包 — 请先连接一次以初始化。",
+      "updateGeo": "更新地理数据库",
+      "updateGeoHint": "下载当前配置所用地理数据库的新版本。失败时保留旧文件。",
+      "geoUpdated": "地理数据库已更新",
+      "geoStatus": "地理数据库",
+      "geoStatusLead": "当前配置引用的地理数据库，首次需要时下载。",
+      "geoNotNeeded": "当前配置不需要地理数据库。",
+      "geoMissing": "未下载",
+      "geoUnused": "未使用",
+      "geoDownloading": "下载中…",
       "brandDebugTitle": "品牌标头（开发）",
       "brandDebugHint": "将 X-Brand-Desktop-* 标头通过真实管线应用到当前配置。下次真实订阅刷新会覆盖此调试值。仅限开发构建。",
       "brandDebugApply": "应用",
@@ -752,7 +768,8 @@
       "urlCopied": "订阅 URL 已复制。",
       "nameCopied": "名称已复制。",
       "resetRemoved": "重置完成（已删除配置）。",
-      "resetKept": "重置完成（已保留配置）。"
+      "resetKept": "重置完成（已保留配置）。",
+      "geoDownloading": "正在下载 {{file}}…"
     },
     "operator": {
       "traffic": "流量",

@@ -109,7 +109,7 @@ export function AdvancedPage({
   onOpenPath,
   onRestartCore,
   onResetSubscriptionCache,
-  onReextractBundled,
+  onUpdateGeoData,
   hwidEnabled,
   hwidSaving,
   onToggleHwid,
@@ -136,7 +136,7 @@ export function AdvancedPage({
   onOpenPath: (path: string) => void
   onRestartCore: () => void
   onResetSubscriptionCache: () => void
-  onReextractBundled: () => void
+  onUpdateGeoData: () => void
   hwidEnabled: boolean
   hwidSaving: boolean
   onToggleHwid: (next: boolean) => void
@@ -435,26 +435,26 @@ export function AdvancedPage({
 
           <CollapsibleCard title={t('ui.advanced.geoStatus')}>
             <p className="muted small">{t('ui.advanced.geoStatusLead')}</p>
-            {!advancedGeo?.geoIpPath && !advancedGeo?.geoSitePath ? (
-              <p className="muted small">{t('ui.advanced.geoNotExtracted')}</p>
+            {(advancedGeo?.files ?? []).length === 0 ? (
+              <p className="muted small">{t('ui.advanced.geoNotNeeded')}</p>
             ) : (
-              <>
-                <div className="statusRow">
-                  <span>{t('ui.advanced.geoIpLabel')}</span>
+              (advancedGeo?.files ?? []).map((f) => (
+                <div className="statusRow" key={f.file} title={f.reason}>
+                  <span>{f.file}</span>
                   <strong className="monoTight">
-                    {formatBytes(advancedGeo?.geoIpSize ?? 0)} ·{' '}
-                    {formatModified(advancedGeo?.geoIpModified ?? 0)}
+                    {f.downloading
+                      ? t('ui.advanced.geoDownloading')
+                      : f.path
+                        ? `${formatBytes(f.size)} · ${formatModified(f.modified)}`
+                        : t('ui.advanced.geoMissing')}
+                    {f.needed ? '' : ` · ${t('ui.advanced.geoUnused')}`}
                   </strong>
                 </div>
-                <div className="statusRow">
-                  <span>{t('ui.advanced.geoSiteLabel')}</span>
-                  <strong className="monoTight">
-                    {formatBytes(advancedGeo?.geoSiteSize ?? 0)} ·{' '}
-                    {formatModified(advancedGeo?.geoSiteModified ?? 0)}
-                  </strong>
-                </div>
-              </>
+              ))
             )}
+            {advancedGeo?.lastError ? (
+              <p className="error tight">{advancedGeo.lastError}</p>
+            ) : null}
           </CollapsibleCard>
 
           <CollapsibleCard title={t('ui.advanced.tools')} defaultOpen>
@@ -490,13 +490,13 @@ export function AdvancedPage({
                 <button
                   type="button"
                   className="btn ghost btnCompact"
-                  disabled={toolsBusy === 'reextract'}
-                  onClick={onReextractBundled}
+                  disabled={toolsBusy === 'updateGeo'}
+                  onClick={onUpdateGeoData}
                 >
-                  {t('ui.advanced.reextractBundled')}
+                  {t('ui.advanced.updateGeo')}
                 </button>
                 <span className="muted small">
-                  {t('ui.advanced.reextractBundledHint')}
+                  {t('ui.advanced.updateGeoHint')}
                 </span>
               </div>
             </div>

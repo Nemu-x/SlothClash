@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.35 + 45 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 50 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -54,7 +54,7 @@ The same as MetaCubeX release builds: `CGO_ENABLED=0`, `-tags with_gvisor`, `-tr
   itself needs Windows 10 / macOS 12 or later, so those builds buy nothing here.
 - **BuildTime:** the tag's commit time instead of the wall clock, so the build is reproducible.
 
-`constant.Version` stays the plain tag (`v1.19.35`). The core's `/version`, the User-Agent it
+`constant.Version` stays the plain tag (`v1.19.36`). The core's `/version`, the User-Agent it
 uses for providers and everything panels match on are identical to an unpatched core.
 
 ### Reproducing a release core
@@ -111,6 +111,12 @@ core and the stock core of the same tag, on every core PR and on every release.
 `TestXHTTPPacketUp` in the same lab sends 16 MiB through VLESS-REALITY-XHTTP packet-up to Xray
 24.12.31, 25.7.25, 26.11.9 and 26.11.9 with `scMaxBufferedPosts: 7`, to a hash endpoint on the host
 (`host.docker.internal`), checks the hash and logs the speed of each core (0037).
+The matrix also runs under `client-fingerprint-policy: modern` (0047) with `reality-mlkem` auto, off
+and on: generic names, versioned names and no fingerprint, one server per generation and every
+current release; the core's debug log has to show Chrome 155 and Firefox 160 for the generic names
+only then. `TestFingerprintTransports` covers what the matrix leaves out, under both policies:
+REALITY over gRPC and XHTTP, VLESS without TLS and VLESS over ordinary TLS, on Xray 24.12.31,
+26.4.13 and 26.11.9.
 
 ```bash
 cd tests/reality-lab
@@ -1136,18 +1142,141 @@ picks P-256 from Firefox's X25519 + P-256 shares fails the handshake (refraction
 
 mihomo: none claimed. Delete when mihomo moves to a utls release with these profiles.
 
+### 0047 TLS: `client-fingerprint-policy`
+
+`chrome` and `firefox` follow the `metacubex/utls` release mihomo pins, Chrome 133 and Firefox 148,
+while subscriptions mean "what the browser sends". A top-level key decides what the generic names
+send:
+
+| Name | `compatibility` (default, no key) | `modern` |
+|---|---|---|
+| `chrome`, `hellochrome_auto` | Chrome 133 | Chrome 155 (0029) |
+| `firefox`, `hellofirefox_auto` | Firefox 148 | Firefox 160 (0046) |
+| `auto` (new name) | Chrome 133 | the newest checked profile, Chrome 155 |
+| versioned names, `random`, `randomized` | unchanged | unchanged |
+| `edge`, `safari`, `ios`, `android`, `360`, `qq` | unchanged | unchanged: no newer profile is checked against a capture |
+
+Any other value of the key fails the config. A proxy without `client-fingerprint` gets none: plain
+TLS keeps Go's hello and REALITY its `chrome` (0041), which follows the policy. The hybrid profile
+(`mlkem-client-fingerprint`, 0031) is resolved at the handshake, and the adaptive key share of 0002
+works on the modern hellos as on the old ones. Authentication is untouched.
+
+`GET /configs/client-fingerprints` answers `{"policy":"modern","fingerprints":[{"name":"chrome",
+"tls":"Chrome-155","reality":"Chrome-155","client":"Chrome","version":"155","mlkem":true},…]}`: browser names only,
+nothing of the config. Key, path and shape are those of Citrus, which has no `client`, `version` and
+`mlkem`. The feature token is `fingerprint-policy`; the app sets the key from Settings (see docs/fingerprints.md).
+
+The idea of a client-side policy is ClashFest's (`59890f11`); the code is new. Tests:
+`component/tls` (only generic names move, the JA4 of the modern hellos equals the browser captures),
+`config`, `hub/route`.
+
+mihomo: none claimed. Delete when mihomo's own generic names are current.
+
+### 0048 Failed connections
+
+A connection whose outbound could not be dialled never enters `/connections`. The tunnel records it
+once its retries are over, for TCP and UDP; a `REJECT` rule is not a failure.
+
+```yaml
+failed-connections: { enable: true, size: 200, max-age: 600 }   # off by default; size 1-1000, max-age 1-86400 s
+```
+
+```text
+GET    /connections/failed    ?limit=N keeps the newest; 404 while off
+                              {"failedTotal":3,"connections":[{"id":…,"metadata":…,"chains":[…],"rule":…,"error":…}]}
+DELETE /connections/failed    204, clears the records; failedTotal keeps counting
+```
+
+`/connections` gains `failedTotal`. The history is in memory only; the app turns it on in the config
+it generates (256 entries, an hour). An error is
+cut to 512 bytes and redacted like the warnings of 0035, the inbound user name is dropped. The
+feature token is `failed-connections`.
+
+The endpoint follows Rerowros/veles (`02c91175`), the key and its bounds getmikan/Citrus#244. An
+entry here also has the source address and the process. Tests: `tunnel/statistic`, `tunnel`,
+`hub/route`, `config`. mihomo: none claimed.
+
+### 0049 Health checks that read a body
+
+A delay test passes on the response headers, so a node that answers `generate_204` and then freezes
+every download stays alive in `url-test` and `fallback`. The `health-check` of a proxy provider and
+the three testing groups take two more keys:
+
+```yaml
+proxy-groups:
+  - { name: Auto, type: url-test, use: [sub], url: https://example.com/64k, interval: 300, min-bytes: 65536, stall: 3000 }
+```
+
+`min-bytes` (at most 1 MiB) turns the check into the transfer test of 0025, `stall` is the longest
+pause between reads in ms (default 3000). The engine moved from `hub/route` to `adapter.Transfer`,
+one for both. Without `min-bytes` a health check is mihomo's. A transfer costs traffic, so at most 8
+run at a time in the whole core, a proxy is not checked again within 30 s, and the check's timeout
+covers the transfer; a cancelled check records nothing. The feature token is `transfer-check`.
+
+The option comes from Rerowros/veles (`02c91175`), the engine is this series' own. Tests:
+`adapter/outboundgroup`, `hub/route`. mihomo: none claimed.
+
+### 0050 Providers: `fallback-urls`
+
+An `http` proxy or rule provider may list addresses to try in order after `url`:
+
+```yaml
+rule-providers:
+  ru: { type: http, behavior: domain, format: mrs, url: https://a.example/ru.mrs, fallback-urls: [https://b.example/ru.mrs] }
+```
+
+A request error, a status other than 2xx and 304, and a body that breaks off or is empty move on to
+the next address. `header`, `proxy` and `size-limit` apply to each of them (so a token in `header`
+goes to every address), the ETag is kept per address, a 304 is an answer. When none answers, the
+provider keeps the data and the file it has and is read again on its normal schedule. At most 8
+addresses, `http`/`https` only; each has the usual timeout and all together get three of them,
+because providers are read while a config is applied. The provider API shows `lastUrl`, scheme
+and host only (0053). Not to be confused with a `fallback` group or a health check `url`. The feature token is
+`provider-fallback`.
+
+Ported from Prizrak-Core `63de05b7` and `e10c5622` (legiz-ru); the limits and the empty body are
+this series'. Tests: `component/resource`, `adapter/provider`, `rules/provider`. mihomo: none
+claimed.
+
+### 0051 Geo databases are replaced whole
+
+mihomo writes a downloaded database over the file whatever the server answered, and removes an
+invalid one before its replacement arrived. Every download, at start and in "update geo", now goes to
+a temporary file that replaces the old one only after the status, the `geox-sha256` pin (0027) and
+the content are checked: an MMDB must open, a `.dat` must consist of whole entries to its last byte.
+On any failure the old file stays. A missing database that cannot be downloaded is still a config
+error, so geo rules are never skipped silently.
+
+Tests: `component/geodata`. mihomo: none claimed.
+
+### 0052 Desync voice binding: other peers
+
+0021 keeps one local UDP port for a voice call. It also put other traffic of the same client socket
+on that port and refused packets it could not place. A packet to another peer, one that is not
+voice, and one over the binding's limits now get a socket of their own, as without the binding; a
+new SSRC keeps the port. The probe gains `ownSockets` and `fallbacks`. The profile probe of 0022 now
+goes through `hosts` and reaches a UDP peer like a live connection.
+
+Ported from getmikan/Citrus#239 (`2d33a5d1`); the `hosts` part follows `2a564b1b`. Tests:
+`adapter/outbound`, `hub/route`. mihomo: none claimed.
+
+### 0053 Download errors name the host only
+
+A subscription's token is in the path or the query of its URL, and a failed download put the whole
+URL into the log and the API's answer. `component/http` now reduces every URL in the error to scheme
+and host, for providers, geo databases and updates, after redirects too. Tests: `component/http`,
+`component/resource`. mihomo: none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,
-0030, 0031-0039, 0041 and 0043 take parts of it. The rest is not taken:
+0030, 0031-0039, 0041, 0043, 0048 and 0049 take parts of it. The rest is not taken:
 
 - **Already here:** client version 26.11.9 (0001/0029), XHTTP packet-up uploads in flight
   (P5/P8, 0037), per-proxy client version (0005), Chrome 155
   (0029), the ML-KEM memo with the silent probe (0002/0030), XDrive (0004), the v1.19.34 base and
   graceful proxy keys (0043).
-- **Not yet, needs app work:** the log of failed dials (`GET`/`DELETE /connections/failed`,
-  `failedTotal` in `GET /connections`, `dial.error` on `/events`). It is useful only with a screen
-  that shows it; take it together with that screen.
+- **Not taken from the log of failed dials (0048):** `dial.error` on `/events`; the app reads the list.
 - **Changes stock behaviour:**
   - `chrome` meaning Chrome 155;
   - the automatic swap to chrome for a parrot without the hybrid share;
@@ -1244,7 +1373,8 @@ New client surface between `62d1f567` and beta.3, case by case:
 - **accept**: TUN `dns-mode` (`citrus-tun-dns-mode`; a mihomo v1.19.33 key Citrus took over, the
   pipeline keeps it), the names `chrome155`, `chrome133` and `hellochrome_155` in
   `citrus-xray-fingerprints` (0029). Citrus' `chrome` became Chrome 155; ours stays Chrome 133 as in
-  stock mihomo (0029 explains why). The REALITY client-version and fingerprint comments of the
+  stock mihomo (0029 explains why) unless `client-fingerprint-policy` is `modern` (0047), which the
+  app sets by default. The REALITY client-version and fingerprint comments of the
   examples follow Citrus (26.11.9, Chrome 155).
 - **accept** (since the core is mihomo v1.19.34): Snell v6 (`citrus-snell-v6`), `version: 6` and
   its `mode`, the same code as Citrus `transport/snell`. The example's `psk: yourpsk` is replaced by a

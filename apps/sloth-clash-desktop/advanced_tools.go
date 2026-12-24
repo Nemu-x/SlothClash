@@ -27,19 +27,6 @@ type AdvancedPaths struct {
 	ActiveConfig string `json:"activeConfig"`
 }
 
-// AdvancedGeoStatus is a compact view of what the bundled geo data looks
-// like on disk. The Advanced UI uses this to show a "last refreshed"
-// hint next to the "Re-extract" action so the user knows whether they
-// need to re-extract after an app update.
-type AdvancedGeoStatus struct {
-	GeoIPPath     string `json:"geoIpPath"`
-	GeoIPSize     int64  `json:"geoIpSize"`
-	GeoIPModified int64  `json:"geoIpModified"`
-	GeoSitePath   string `json:"geoSitePath"`
-	GeoSiteSize   int64  `json:"geoSiteSize"`
-	GeoSiteModified int64 `json:"geoSiteModified"`
-}
-
 // GetAdvancedPaths exposes the canonical paths the Advanced screen lets the
 // user open in their file manager. We resolve everything lazily so the UI
 // reflects the live state, not a snapshot taken at startup.
@@ -67,34 +54,6 @@ func (a *App) GetAdvancedPaths() AdvancedPaths {
 		// config.yaml without an extra subdirectory hop.
 		out.GeoDir = dataDir
 		out.ActiveConfig = filepath.Join(dataDir, "config.yaml")
-	}
-	return out
-}
-
-// GetAdvancedGeoStatus reports the on-disk state of bundled geo data so the
-// Advanced UI can surface a useful "Re-extract" affordance.
-func (a *App) GetAdvancedGeoStatus() AdvancedGeoStatus {
-	out := AdvancedGeoStatus{}
-	a.mu.RLock()
-	activeID := strings.TrimSpace(a.state.Profile.ActiveProfileID)
-	a.mu.RUnlock()
-	if activeID == "" {
-		return out
-	}
-	root, err := slothDataRoot()
-	if err != nil {
-		return out
-	}
-	dataDir := filepath.Join(root, "runtime", activeID)
-	if st, err := os.Stat(filepath.Join(dataDir, "geoip.dat")); err == nil {
-		out.GeoIPPath = filepath.Join(dataDir, "geoip.dat")
-		out.GeoIPSize = st.Size()
-		out.GeoIPModified = st.ModTime().Unix()
-	}
-	if st, err := os.Stat(filepath.Join(dataDir, "geosite.dat")); err == nil {
-		out.GeoSitePath = filepath.Join(dataDir, "geosite.dat")
-		out.GeoSiteSize = st.Size()
-		out.GeoSiteModified = st.ModTime().Unix()
 	}
 	return out
 }
@@ -165,29 +124,6 @@ func launchOpenFile(path string) error {
 	default:
 		return exec.Command("xdg-open", filepath.Dir(path)).Start()
 	}
-}
-
-// ReExtractBundledResources rewrites geo/ + Country.mmdb from the embedded
-// bundle into the active profile's runtime directory. Used after an app
-// update or when the user suspects the on-disk geo files have been
-// corrupted / stale.
-func (a *App) ReExtractBundledResources() error {
-	a.mu.RLock()
-	activeID := strings.TrimSpace(a.state.Profile.ActiveProfileID)
-	a.mu.RUnlock()
-	if activeID == "" {
-		return errors.New("no active profile — activate one on Profiles first")
-	}
-	root, err := slothDataRoot()
-	if err != nil {
-		return err
-	}
-	dataDir := filepath.Join(root, "runtime", activeID)
-	if err := a.reExtractGeoInDataDir(dataDir); err != nil {
-		return err
-	}
-	a.appendRuntimeDiag("geo.reextract", "ok")
-	return nil
 }
 
 // ResetSubscriptionCache deletes the cached subscription body for the active

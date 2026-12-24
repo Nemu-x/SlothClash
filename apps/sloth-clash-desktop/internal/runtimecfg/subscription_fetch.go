@@ -81,18 +81,13 @@ func FetchSubscriptionBody(ctx context.Context, rawURL string, ageKey string, cl
 	ApplyIdentityHeaders(req, client)
 
 	httpClient := &http.Client{
-		Timeout: 50 * time.Second,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) >= SubscriptionMaxRedirects {
-				return ErrTooManyRedirects
-			}
-			return nil
-		},
+		Timeout:       50 * time.Second,
+		CheckRedirect: CheckSubscriptionRedirect,
 	}
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, HideSubscriptionURL(err, req.URL)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

@@ -658,7 +658,7 @@ const resolveServicePermission = async () => {
 }
 
 // =======================
-// Other resource resolvers (service, mmdb, geosite, geoip, enableLoopback)
+// Other resource resolvers (service, enableLoopback)
 // =======================
 // Sloth Windows service IPC binaries (fork of clash-verge-service-ipc).
 // Release asset tag is usually the Rust host triple. GNU Windows hosts often
@@ -701,21 +701,36 @@ const resolveUninstall = () => {
   })
 }
 
-const resolveMmdb = () =>
-  resolveResource({
-    file: 'Country.mmdb',
-    downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb`,
-  })
-const resolveGeosite = () =>
-  resolveResource({
-    file: 'geosite.dat',
-    downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat`,
-  })
-const resolveGeoIP = () =>
-  resolveResource({
-    file: 'geoip.dat',
-    downloadURL: `https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat`,
-  })
+// Geo databases are not bundled: the app downloads the ones a profile needs
+// (apps/sloth-clash-desktop/internal/geodata). A tree provisioned by an older
+// prebuild still holds them, and everything in resources is embedded.
+const GEO_DATA_FILES = [
+  'country.mmdb',
+  'geoip.metadb',
+  'geoip.db',
+  'geoip.dat',
+  'geosite.dat',
+  'asn.mmdb',
+  'geolite2-asn.mmdb',
+]
+const removeBundledGeoData = async () => {
+  for (const dir of [RESOURCES_DIR, SIDECAR_DIR]) {
+    if (!fs.existsSync(dir)) continue
+    for (const name of await fsp.readdir(dir)) {
+      if (!GEO_DATA_FILES.includes(name.toLowerCase())) continue
+      await fsp.rm(path.join(dir, name))
+      log_info(`"${name}" removed: geo databases are no longer bundled`)
+    }
+  }
+  // Linux has no other file for resources, and go:embed refuses an empty folder.
+  await fsp.mkdir(RESOURCES_DIR, { recursive: true })
+  if ((await fsp.readdir(RESOURCES_DIR)).length === 0) {
+    await fsp.writeFile(
+      path.join(RESOURCES_DIR, '_embed_placeholder.txt'),
+      'Placeholder for go:embed: this platform bundles no resources.\n',
+    )
+  }
+}
 const resolveEnableLoopback = () =>
   resolveResource({
     file: 'enableLoopback.exe',
@@ -746,9 +761,7 @@ const tasks = [
   { name: 'service', func: resolveService, retry: 5 },
   { name: 'install', func: resolveInstall, retry: 5 },
   { name: 'uninstall', func: resolveUninstall, retry: 5 },
-  { name: 'mmdb', func: resolveMmdb, retry: 5 },
-  { name: 'geosite', func: resolveGeosite, retry: 5 },
-  { name: 'geoip', func: resolveGeoIP, retry: 5 },
+  { name: 'geodata', func: removeBundledGeoData, retry: 1 },
   {
     name: 'enableLoopback',
     func: resolveEnableLoopback,

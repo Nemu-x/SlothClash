@@ -2,6 +2,7 @@ import { type Dispatch, type SetStateAction, useEffect, useState } from 'react'
 
 import {
   SetConnectionSettings,
+  SetFingerprintSettings,
   SetRealitySettings,
   SetTrafficSettings,
   SetTunSettings,
@@ -56,6 +57,7 @@ export type DesktopPrefs = {
   trafficPrefs: main.TrafficSettings
   connectionPrefs: main.ConnectionSettings
   realityPrefs: main.RealitySettings
+  fingerprintPrefs: main.FingerprintSettings
   tunDnsHijackDraft: string
   tunMtuDraft: string
   tunDeviceDraft: string
@@ -72,6 +74,7 @@ export type DesktopPrefs = {
   commitConnectionPrefs: (
     patch: Partial<main.ConnectionSettings>,
   ) => Promise<void>
+  commitFingerprintPolicy: (policy: string) => Promise<void>
   commitRealityPrefs: (patch: Partial<main.RealitySettings>) => Promise<void>
   hwidEnabled: boolean
   hwidSaving: boolean
@@ -120,6 +123,8 @@ export function useDesktopPrefs({
   // core binds to, so the Go side must be the source of truth.
   const [connectionPrefs, setConnectionPrefs] =
     useState<main.ConnectionSettings>(() => new main.ConnectionSettings({}))
+  const [fingerprintPrefs, setFingerprintPrefs] =
+    useState<main.FingerprintSettings>(() => new main.FingerprintSettings({}))
   // Backend-owned (prefs.json): REALITY key-share mode + client version, written
   // into the core config (core patch series).
   const [realityPrefs, setRealityPrefs] = useState<main.RealitySettings>(
@@ -193,6 +198,9 @@ export function useDesktopPrefs({
         setTrafficPrefs(nextTraffic)
         setConnectionPrefs(new main.ConnectionSettings(prefs?.connection ?? {}))
         setRealityPrefs(new main.RealitySettings(prefs?.reality ?? {}))
+        setFingerprintPrefs(
+          new main.FingerprintSettings(prefs?.fingerprint ?? {}),
+        )
         setTunDnsHijackDraft((nextTun.dnsHijack ?? []).join(', '))
         setTunMtuDraft(nextTun.mtu ? String(nextTun.mtu) : '')
         setTunDeviceDraft(nextTun.device ?? '')
@@ -381,6 +389,19 @@ export function useDesktopPrefs({
     }
   }
 
+  const commitFingerprintPolicy = async (policy: string) => {
+    try {
+      const updated = await SetFingerprintSettings(
+        new main.FingerprintSettings({ policy }),
+      )
+      setFingerprintPrefs(
+        new main.FingerprintSettings(updated?.fingerprint ?? {}),
+      )
+    } catch (e: any) {
+      pushToast({ kind: 'error', message: String(e) })
+    }
+  }
+
   const commitTrafficPrefs = async (patch: Partial<main.TrafficSettings>) => {
     if (tunPrefsSaving) return
     setTunPrefsSaving(true)
@@ -476,6 +497,7 @@ export function useDesktopPrefs({
     trafficPrefs,
     connectionPrefs,
     realityPrefs,
+    fingerprintPrefs,
     tunDnsHijackDraft,
     tunMtuDraft,
     tunDeviceDraft,
@@ -486,6 +508,7 @@ export function useDesktopPrefs({
     commitTunPrefs,
     commitTrafficPrefs,
     commitConnectionPrefs,
+    commitFingerprintPolicy,
     commitRealityPrefs,
     hwidEnabled,
     hwidSaving,

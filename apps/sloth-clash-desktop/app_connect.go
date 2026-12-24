@@ -223,6 +223,9 @@ func (a *App) runConnectJob(active Profile, gen uint64) {
 	a.traceEvent("pipeline.connect.warmup", "ok", time.Since(warmupStart), map[string]any{
 		"gen": gen,
 	})
+	if dataDir, err := a.activeRuntimeDir(); err == nil {
+		go a.refreshStaleGeoData(dataDir, gen)
+	}
 	a.emitAppStateChanged()
 	a.safeGo("insight", func() { _, _ = a.RefreshHomeInsight() })
 }

@@ -12,6 +12,7 @@ const EVENTS = [
   'app:update:progress',
   'app:navigate',
   'app:install-config',
+  'geodata:download',
 ] as const
 
 function setup(initial: { isAnyEditorModalOpen?: boolean } = {}) {
@@ -45,6 +46,20 @@ describe('useBackendEvents', () => {
     for (const name of EVENTS) expect(wailsEvents.listenerCount(name)).toBe(1)
     unmount()
     for (const name of EVENTS) expect(wailsEvents.listenerCount(name)).toBe(0)
+  })
+
+  it('announces a geo database once, not every source it tries', () => {
+    const { deps } = setup()
+    act(() => {
+      wailsEvents.emit('geodata:download', { file: 'geosite.dat', source: 'a' })
+      wailsEvents.emit('geodata:download', { file: 'geosite.dat', source: 'b' })
+      wailsEvents.emit('geodata:download', { file: '' })
+    })
+    expect(deps.pushToast).toHaveBeenCalledTimes(1)
+    expect(deps.pushToast).toHaveBeenCalledWith({
+      kind: 'info',
+      message: 'Downloading geosite.dat…',
+    })
   })
 
   it('re-subscribes app:state without doubling when the editor flag flips', () => {

@@ -480,108 +480,15 @@ func cleanupStaleSidecarBinaries(sidecarDir, keepPath, stem, ext string) {
 	}
 }
 
-// ensureGeoInDataDir copies the bundled geo data files into the running
-// profile's working directory, mirroring clash-verge-rev's prepare_service_path
-// pattern (src-tauri/src/utils/init.rs):
-//
-//   - Files land at the root of <dataDir>, not in a `geo/` subdirectory.
-//     Mihomo's default lookup is "<workdir>/geoip.dat", "<workdir>/geosite.dat",
-//     "<workdir>/Country.mmdb" — putting them at the root means we never have
-//     to touch the user's YAML to point at custom paths.
-//   - Each file is only overwritten when the destination is missing or
-//     strictly older than the source. This preserves manual replacements
-//     (the user dropping a fresher .dat in the runtime directory) across
-//     normal app launches — only an explicit "Re-extract bundled geo" call
-//     with force=true overwrites unconditionally.
-//
-// Files we don't ship in the bundle (e.g. when the build dropped Country.mmdb)
-// are skipped silently rather than producing a hard error — the pipeline can
-// continue with whatever subset is available.
-func (a *App) ensureGeoInDataDir(dataDir string) error {
-	return a.copyBundledGeoFiles(dataDir, false)
-}
-
-// reExtractGeoInDataDir is the "force" variant used by the Advanced
-// "Re-extract bundled geo" power tool. Overwrites whatever is currently on
-// disk with the files baked into the app bundle.
-func (a *App) reExtractGeoInDataDir(dataDir string) error {
-	return a.copyBundledGeoFiles(dataDir, true)
-}
-
-func (a *App) copyBundledGeoFiles(dataDir string, force bool) error {
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
-	}
-	names := []string{"geoip.dat", "geosite.dat", "Country.mmdb"}
-	for _, n := range names {
-		// IMPORTANT: embed.FS always uses forward-slash paths, regardless of
-		// the host OS. filepath.Join on Windows builds "build\resources\..."
-		// which silently returns "file does not exist" from a.bundle.ReadFile
-		// and we skip the file. This was the root cause of "Can't find
-		// GeoIP.dat, start download" on Windows: extraction was a no-op for
-		// the entire app lifetime, so mihomo always fell through to its
-		// online fallback (which then DNS-fails behind restrictive networks).
-		src := "build/resources/" + n
-		data, err := a.bundle.ReadFile(src)
-		if err != nil {
-			debugLog(
-				"geo.extract",
-				"H4",
-				"core_manager.go:copyBundledGeoFiles",
-				"embed read failed (file may not be in bundle)",
-				map[string]any{"name": n, "src": src, "error": err.Error()},
-			)
-			continue
-		}
-		dstPath := filepath.Join(dataDir, n)
-		if !force {
-			// Match Verge's "copy only if missing or source is newer"
-			// semantic. Embedded files share the binary's mtime, so we
-			// approximate "newer" by comparing byte counts: a fresh
-			// meta-rules-dat build almost never matches the previous
-			// bundle exactly, so a size mismatch is good enough to trigger
-			// a refresh without baking in a sentinel version file.
-			missing, srcNewer := destIsStale(dstPath, len(data))
-			if !missing && !srcNewer {
-				continue
-			}
-		}
-		if err := atomicWriteFile(dstPath, data, 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", dstPath, err)
-		}
-	}
-	return nil
-}
-
-func destIsStale(dst string, srcSize int) (missing bool, srcNewer bool) {
-	info, err := os.Stat(dst)
-	if err != nil {
-		return true, false
-	}
-	if int(info.Size()) != srcSize {
-		return false, true
-	}
-	return false, false
-}
-
 // writeRuntimeConfigIfNeeded uses a hand-edited config.yaml as base when SkipAutoConfig is set,
 // but always reapplies Sloth runtime overlay (ports, secret, tun) for a working connect.
 // enableTun controls the single source of truth for tun.enable that ends up in the
 // written YAML — match the user's current intent (connected && traffic=="tun") so
 // that PUT /configs?force=true on subsequent reloads does not thrash the adapter.
 func writeRuntimeConfigIfNeeded(a *App, binPath string, dataDir string, profile Profile, ctrlPort, mixedPort int, secret string, traffic string, withEC bool, enableTun bool) error {
-	// Geo files must exist before the pipeline runs — runtimecfg's
-	// overlayBundledGeoData only points YAML at <dataDir>/geo/*.dat if those
-	// files are physically present. Without this, an applyRuntimeConfig call
-	// that bypasses startEmbeddedCore (warm-reload, prefs-driven trigger)
-	// writes a YAML with the old geox-url still in place and preflight tries to
-	// download geoip-lite.dat → DNS fail → Connect dies.
-	if err := a.ensureGeoInDataDir(dataDir); err != nil {
-		// Non-fatal: we still try the pipeline. overlayBundledGeoData will
-		// safely no-op if the files are missing and mihomo's own fallback
-		// kicks in (which may also fail, but at least we have not lied).
-		_ = err
-	}
+	// Taken before the config is written: a Disconnect meanwhile must still
+	// stop the geo database download that follows.
+	gen := a.connectGen.Load()
 	// One snapshot of the app state for this generation and its preflight.
 	env := currentRuntimeConfigEnv()
 	if profile.SkipAutoConfig && !profileIsDesyncOnly(profile) {
@@ -617,6 +524,9 @@ func writeRuntimeConfigIfNeeded(a *App, binPath string, dataDir string, profile 
 			if err := atomicWriteFile(cfgPath, out, 0o644); err != nil {
 				return err
 			}
+			if err := a.ensureGeoData(dataDir, gen); err != nil {
+				return err
+			}
 			return runtimecfg.Preflight(binPath, dataDir, env.Prefs)
 		}
 	}
@@ -643,6 +553,11 @@ func writeRuntimeConfigIfNeeded(a *App, binPath string, dataDir string, profile 
 	// Record BEFORE preflight: if a script failure is followed by a preflight
 	// error, the user needs to see both, not just the second one.
 	a.recordProfileScriptResult(profile.ID, scriptResult(scriptRes))
+	// The databases the finished config refers to have to be there before the
+	// core reads it, in preflight already.
+	if err := a.ensureGeoData(dataDir, gen); err != nil {
+		return err
+	}
 	return runtimecfg.Preflight(binPath, dataDir, env.Prefs)
 }
 
@@ -1054,7 +969,7 @@ func (a *App) resetCoreForStart(plan *coreStartPlan) (serviceInstalled bool) {
 }
 
 // prepareCoreDataDir resolves the mihomo binary and creates the profile's
-// runtime dir (runtime/<profile-id>, with providers/ and the bundled geo files).
+// runtime dir (runtime/<profile-id>, with providers/).
 func (a *App) prepareCoreDataDir(plan *coreStartPlan) error {
 	bin, err := a.resolveMihomoBinary()
 	if err != nil {
@@ -1066,9 +981,6 @@ func (a *App) prepareCoreDataDir(plan *coreStartPlan) error {
 	}
 	dataDir := filepath.Join(root, "runtime", plan.profile.ID)
 	if err := os.MkdirAll(filepath.Join(dataDir, "providers"), 0o755); err != nil {
-		return err
-	}
-	if err := a.ensureGeoInDataDir(dataDir); err != nil {
 		return err
 	}
 	plan.bin = bin

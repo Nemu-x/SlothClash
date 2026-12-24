@@ -24,6 +24,8 @@ type Prefs struct {
 	TUN     TunSettings
 	Traffic TrafficSettings
 	Reality RealitySettings
+	// Fingerprint is the client-fingerprint policy: "" or modern, compatibility.
+	Fingerprint string
 	// Desync is the effective desync config (defaults applied); DesyncCache is
 	// the per-network winner cache the overlay orders candidates by.
 	Desync      DesyncSettings

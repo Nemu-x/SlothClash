@@ -193,6 +193,14 @@
     "serviceUpdateBody": "The privileged helper service is outdated (v{{version}}, needs v{{expected}}+). It contains important security fixes.",
     "serviceUpdateAdminHint": "Reinstalling requires administrator rights — accept the prompt, or ask your administrator.",
     "serviceUpdateAction": "Update service",
+    "fingerprint": {
+      "title": "TLS fingerprint",
+      "policy": "Generic names (chrome, firefox, auto)",
+      "modern": "Modern: newest browsers",
+      "compatibility": "Compatibility: as in earlier versions",
+      "unsupported": "The bundled core does not support this setting.",
+      "hint": "Decides what a node with “chrome” or “firefox” in the profile sends. Exact versions such as chrome133 and nodes without a fingerprint never change. Switch to Compatibility if nodes stopped connecting. In Modern mode the app tells your subscription provider so with a request header."
+    },
     "reality": {
       "title": "REALITY",
       "mlkem": "ML-KEM key share (X25519MLKEM768)",
@@ -648,7 +656,13 @@
       "rule": "Rule",
       "traffic": "Traffic",
       "node": "Node",
-      "direct": "Direct"
+      "direct": "Direct",
+      "active": "Active",
+      "failed": "Failed ({{total}})",
+      "failedEmpty": "No failed connections.",
+      "clearFailed": "Clear list",
+      "time": "Time",
+      "reason": "Reason"
     },
     "logs": {
       "title": "Logs",
@@ -720,13 +734,15 @@
       "restartCoreHint": "Tear down Mihomo and re-spawn it. Reconnects automatically if you were connected.",
       "resetSubCache": "Reset subscription cache",
       "resetSubCacheHint": "Force a fresh network fetch on the next Refresh.",
-      "reextractBundled": "Re-extract bundled geo",
-      "reextractBundledHint": "Rewrites geoip.dat / geosite.dat from the app bundle into the runtime folder.",
-      "geoStatus": "Bundled geo data",
-      "geoStatusLead": "Local .dat files referenced by config.yaml.",
-      "geoIpLabel": "geoip.dat",
-      "geoSiteLabel": "geosite.dat",
-      "geoNotExtracted": "Not extracted yet — Connect once to provision.",
+      "updateGeo": "Update geo data",
+      "updateGeoHint": "Downloads new copies of the geo databases the active profile uses. The old ones stay if it fails.",
+      "geoUpdated": "Geo data is up to date",
+      "geoStatus": "Geo data",
+      "geoStatusLead": "Geo databases the active profile refers to. They are downloaded when a profile first needs them.",
+      "geoNotNeeded": "The active profile needs no geo databases.",
+      "geoMissing": "not downloaded",
+      "geoUnused": "not used",
+      "geoDownloading": "downloading…",
       "brandDebugTitle": "Brand headers (dev)",
       "brandDebugHint": "Injects X-Brand-Desktop-* headers through the real capture pipeline for the active profile. The next real subscription refresh overwrites this override. Dev builds only.",
       "brandDebugApply": "Apply",
@@ -753,7 +769,8 @@
       "urlCopied": "Subscription URL copied.",
       "nameCopied": "Name copied.",
       "resetRemoved": "Settings reset complete (profiles removed).",
-      "resetKept": "Settings reset complete (profiles preserved)."
+      "resetKept": "Settings reset complete (profiles preserved).",
+      "geoDownloading": "Downloading {{file}}…"
     },
     "operator": {
       "traffic": "Traffic",

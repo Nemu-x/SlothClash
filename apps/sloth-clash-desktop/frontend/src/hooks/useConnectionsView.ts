@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 
+import type { main } from '../api/models'
 import type { ConnectionsOverview } from '../types/app'
 
 import { useConnectionsOverview } from './queries/useConnectionsOverview'
+import { useFailedConnections } from './queries/useFailedConnections'
 
 export type ConnectionRow = NonNullable<
   ConnectionsOverview['connections']
@@ -33,6 +35,9 @@ export type ConnectionsView = {
   closeAll: () => Promise<void>
   /** Close specific connections (one row, or every row matching the search). */
   closeByIds: (ids: string[]) => Promise<void>
+  /** Connections that never opened; null until the first answer. */
+  failed: main.FailedConnectionsOverview | null
+  clearFailed: () => Promise<void>
 }
 
 /**
@@ -44,6 +49,7 @@ export type ConnectionsView = {
 export function useConnectionsView(enabled: boolean): ConnectionsView {
   const { overview, busy, refresh, closeAll, closeByIds } =
     useConnectionsOverview(enabled)
+  const { failed, clear: clearFailed } = useFailedConnections(enabled)
   const [search, setSearch] = useState('')
   const filtered = useMemo(
     () => filterConnections(overview?.connections ?? [], search),
@@ -58,5 +64,7 @@ export function useConnectionsView(enabled: boolean): ConnectionsView {
     onRefresh: refresh,
     closeAll,
     closeByIds,
+    failed,
+    clearFailed,
   }
 }

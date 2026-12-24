@@ -52,6 +52,7 @@ func runtimeConfigPrefsFrom(p DesktopPrefs) runtimecfg.Prefs {
 		TUN:         runtimecfg.TunSettings(p.TUN),
 		Traffic:     runtimecfg.TrafficSettings(p.Traffic),
 		Reality:     runtimecfg.RealitySettings(p.Reality),
+		Fingerprint: p.Fingerprint.Policy,
 		Desync:      runtimecfg.DesyncSettings{Enabled: d.Enabled, YouTube: d.YouTube, Discord: d.Discord, DiscordUDP: d.DiscordUDP, Custom: desyncCustomRoutes(d.Custom), Caps: desyncCaps},
 		DesyncCache: desyncCacheEntries(p.DesyncCache),
 	}
@@ -82,14 +83,15 @@ func currentSubscriptionClient() runtimecfg.SubscriptionClient {
 func subscriptionClientFor(p DesktopPrefs) runtimecfg.SubscriptionClient {
 	id := subscriptionDeviceIdentityCurrent()
 	return runtimecfg.SubscriptionClient{
-		UserAgent:   subscriptionUserAgentCurrent(),
-		AppVersion:  AppVersion,
-		HWID:        id.HWID,
-		OSVersion:   id.OSVersion,
-		DeviceModel: id.DeviceModel,
-		SendHWID:    p.Privacy.IsHwidEnabled(),
-		OnHeaders:   captureSubscriptionHeaders,
-		OnBodyFetch: recordPipelineBodyFetch,
+		UserAgent:         subscriptionUserAgentCurrent(),
+		AppVersion:        AppVersion,
+		HWID:              id.HWID,
+		OSVersion:         id.OSVersion,
+		DeviceModel:       id.DeviceModel,
+		SendHWID:          p.Privacy.IsHwidEnabled(),
+		FingerprintModern: coreHasFingerprintPolicy() && runtimecfg.NormalizeFingerprintPolicy(p.Fingerprint.Policy) == "modern",
+		OnHeaders:         captureSubscriptionHeaders,
+		OnBodyFetch:       recordPipelineBodyFetch,
 	}
 }
 

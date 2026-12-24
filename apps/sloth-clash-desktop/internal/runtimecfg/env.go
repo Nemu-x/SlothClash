@@ -31,6 +31,9 @@ type SubscriptionClient struct {
 	OSVersion   string
 	DeviceModel string
 	SendHWID    bool
+	// FingerprintModern sends FingerprintPolicyHeader: the generic fingerprint
+	// names of the profile will be sent as the newest browsers.
+	FingerprintModern bool
 	// OnHeaders receives the headers of every successful subscription fetch
 	// (main caches the provider's brand manifest from them). May be nil.
 	OnHeaders func(dataDir, subURL string, hdr http.Header)

@@ -79,7 +79,8 @@ const patchedClientVersion = "26.11.9"
 // core (0041); stock mihomo never dials it.
 func hybridParrot(fingerprint string) bool {
 	switch fingerprint {
-	case "", "chrome", "chrome155", "firefox", "safari", "hellofirefox_148", "hellosafari_26_3":
+	case "", "chrome", "chrome155", "firefox", "safari", "hellofirefox_148", "hellosafari_26_3",
+		"auto", "chrome133", "firefox160": // 0047, 0029, 0046
 		return true
 	}
 	return false
@@ -206,30 +207,50 @@ func TestRealityMatrix(t *testing.T) {
 		}
 	}
 
+	// Under client-fingerprint-policy modern (0047) the generic names are the
+	// newest hellos and the versioned ones stay: both kinds, and no fingerprint
+	// at all, have to reach every generation. "auto" exists under either policy.
+	var modernRows, autoRows []row
+	for _, s := range servers {
+		if s.variant != "plain" || !browserVersions[s.version] {
+			continue
+		}
+		for _, fp := range []string{"", "auto", "chrome", "firefox", "safari", "chrome133", "firefox160", "hellofirefox_148"} {
+			modernRows = append(modernRows, row{srv: s, fingerprint: fp}, row{srv: s, fingerprint: fp, forced: true})
+		}
+		autoRows = append(autoRows, row{srv: s, fingerprint: "auto"}, row{srv: s, fingerprint: "auto", forced: true})
+	}
+
 	type scenario struct {
 		name   string
 		bin    string
 		keys   map[string]any
 		expect func(row) bool
+		rows   []row
 	}
 	var scenarios []scenario
 	if patched != "" {
 		scenarios = append(scenarios,
-			scenario{"patched/no-keys", patched, nil, expectPatched("auto", patchedClientVersion)},
-			scenario{"patched/auto", patched, map[string]any{"reality-mlkem": "auto"}, expectPatched("auto", patchedClientVersion)},
-			scenario{"patched/off", patched, map[string]any{"reality-mlkem": "off"}, expectPatched("off", patchedClientVersion)},
-			scenario{"patched/on", patched, map[string]any{"reality-mlkem": "on"}, expectPatched("on", patchedClientVersion)},
-			scenario{"patched/version-1.9.0", patched, map[string]any{"reality-client-version": "1.9.0"}, expectPatched("auto", "1.9.0")},
+			scenario{"patched/no-keys", patched, nil, expectPatched("auto", patchedClientVersion), rows},
+			scenario{"patched/auto", patched, map[string]any{"reality-mlkem": "auto"}, expectPatched("auto", patchedClientVersion), rows},
+			scenario{"patched/off", patched, map[string]any{"reality-mlkem": "off"}, expectPatched("off", patchedClientVersion), rows},
+			scenario{"patched/on", patched, map[string]any{"reality-mlkem": "on"}, expectPatched("on", patchedClientVersion), rows},
+			scenario{"patched/version-1.9.0", patched, map[string]any{"reality-client-version": "1.9.0"}, expectPatched("auto", "1.9.0"), rows},
+			scenario{"patched/compatibility", patched, map[string]any{"client-fingerprint-policy": "compatibility"}, expectPatched("auto", patchedClientVersion), autoRows},
+			scenario{"patched/modern", patched, map[string]any{"client-fingerprint-policy": "modern"}, expectPatched("auto", patchedClientVersion), modernRows},
+			scenario{"patched/modern-off", patched, map[string]any{"client-fingerprint-policy": "modern", "reality-mlkem": "off"}, expectPatched("off", patchedClientVersion), modernRows},
+			scenario{"patched/modern-on", patched, map[string]any{"client-fingerprint-policy": "modern", "reality-mlkem": "on"}, expectPatched("on", patchedClientVersion), modernRows},
 		)
 	}
 	if stock != "" {
 		// Same keys as the app writes: an unpatched core must ignore them.
 		scenarios = append(scenarios, scenario{"stock/with-keys", stock,
-			map[string]any{"reality-mlkem": "on", "reality-client-version": "26.9.9"}, expectStock})
+			map[string]any{"reality-mlkem": "on", "reality-client-version": "26.9.9", "client-fingerprint-policy": "modern"}, expectStock, rows})
 	}
 
 	for si, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
+			rows := sc.rows
 			ports, coreLog := startCore(t, sc.bin, sc.keys, rows, listenerPortBase+si*listenerPortStride)
 			got := make([]bool, len(rows))
 			detail := make([]string, len(rows))
@@ -282,6 +303,7 @@ func TestRealityMatrix(t *testing.T) {
 			t.Logf("%s: %d/%d OK", sc.name, ok, len(rows))
 			if strings.HasPrefix(sc.name, "patched/") {
 				checkBrowserHellos(t, coreLog, sc.name)
+				checkPolicyHellos(t, coreLog, sc.name, sc.keys["client-fingerprint-policy"] == "modern")
 			}
 		})
 	}
@@ -373,19 +395,28 @@ func reservePorts(t *testing.T, base, n int) []int {
 // startCore runs the core with one mixed listener per row and returns the ports.
 func startCore(t *testing.T, bin string, keys map[string]any, rows []row, portBase int) ([]int, string) {
 	t.Helper()
-	home := t.TempDir()
-	var proxies, listeners []any
-	ports := reservePorts(t, portBase, len(rows))
-	for i, r := range rows {
+	return startCoreProxies(t, bin, keys, rows, portBase, func(r row) map[string]any {
 		opts := map[string]any{"public-key": labPublicKey, "short-id": labShortID}
 		if r.forced {
 			opts["support-x25519mlkem768"] = true
 		}
+		return map[string]any{"flow": "xtls-rprx-vision", "tls": true, "servername": labSNI, "network": "tcp", "reality-opts": opts}
+	})
+}
+
+// startCoreProxies is startCore with the transport of each row's proxy given.
+func startCoreProxies(t *testing.T, bin string, keys map[string]any, rows []row, portBase int, transport func(row) map[string]any) ([]int, string) {
+	t.Helper()
+	home := t.TempDir()
+	var proxies, listeners []any
+	ports := reservePorts(t, portBase, len(rows))
+	for i, r := range rows {
 		name := fmt.Sprintf("p%d", i)
 		proxy := map[string]any{
-			"name": name, "type": "vless", "server": "127.0.0.1", "port": r.srv.port, "uuid": labUUID,
-			"flow": "xtls-rprx-vision", "tls": true, "servername": labSNI,
-			"network": "tcp", "udp": true, "reality-opts": opts,
+			"name": name, "type": "vless", "server": "127.0.0.1", "port": r.srv.port, "uuid": labUUID, "udp": true,
+		}
+		for k, v := range transport(r) {
+			proxy[k] = v
 		}
 		if r.fingerprint != "" {
 			proxy["client-fingerprint"] = r.fingerprint
@@ -528,6 +559,22 @@ func checkBrowserHellos(t *testing.T, coreLog, scenario string) {
 	for _, client := range []string{"Firefox", "Safari", "Chrome"} {
 		if bad := grepLines(logText, "the "+client+" fingerprint cannot offer X25519MLKEM768"); bad != "" {
 			t.Errorf("%s: the %s parrot was sent without the hybrid share:\n%s", scenario, client, bad)
+		}
+	}
+}
+
+// checkPolicyHellos asserts from the core's debug log that modern (0047) sent
+// Chrome 155 and Firefox 160 for the generic names, and that without it no
+// generic name was moved to them. Only the names 0047 resolves log this line.
+func checkPolicyHellos(t *testing.T, coreLog, scenario string, modern bool) {
+	t.Helper()
+	b, err := os.ReadFile(coreLog)
+	if err != nil {
+		t.Fatalf("read core log: %v", err)
+	}
+	for _, hello := range []string{"Chrome 155", "Firefox 160"} {
+		if sent := grepLines(string(b), "use policy fingerprint:"+hello) != ""; sent != modern {
+			t.Errorf("%s: a generic name was sent as %s: %v, want %v", scenario, hello, sent, modern)
 		}
 	}
 }

@@ -1,8 +1,8 @@
 {
   "$comment": "Patched mihomo core shipped by SlothClash: upstream tag + core/patches/mihomo, built by scripts/core-build.mjs in every release run (desktop-artifacts.yml -> core-build.yml). See docs/core-patches.md. Bump: edit tag/commit (and patch hashes), open a PR; the Core build workflow must pass. A patch's optional feature is a capability token of the built series (scripts/core-build.mjs FEATURE_ORDER) the app checks before using that capability. citrusCompat is the latest Citrus release tag whose client surface the compat suite covers; the subscription User-Agent advertises it as citrus/<tag>. Bump it together with a Citrus release sync.",
   "upstream": "https://github.com/MetaCubeX/mihomo",
-  "tag": "v1.19.35",
-  "commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+  "tag": "v1.19.36",
+  "commit": "d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0",
   "citrusCompat": "v1.0.0-beta.3",
   "patches": [
     {
@@ -33,7 +33,7 @@
     },
     {
       "file": "0007-reality-mldsa65-verify.patch",
-      "sha256": "a0f5a28c79d91381eb4d5a2c1cdcab4ef9d1446405d6b7896ddeab05f1958b9f",
+      "sha256": "35ae284a8203eec5bf155e2e79469bb158dc35c2c9c865304760ad392d7e513c",
       "feature": "mldsa65"
     },
     {
@@ -169,7 +169,7 @@
     },
     {
       "file": "0040-listener-close-races.patch",
-      "sha256": "0525f2d6c077618ce24f225fb25631eba2261afcf0cc5cd084fe2442a1b3ef53"
+      "sha256": "0b8262462104024e4f86823ffc086dea90717030988b8836479f184cb7f51899"
     },
     {
       "file": "0041-reality-default-fingerprint.patch",
@@ -194,6 +194,38 @@
     {
       "file": "0046-tls-firefox160.patch",
       "sha256": "9606216462d7896969f7f084136d4f5e21b39b8ee00a48af4179c26976a6b69d"
+    },
+    {
+      "file": "0047-client-fingerprint-policy.patch",
+      "sha256": "068a5465287d0238a8379e8f13d5160b36204e13994b1f0ddf64a33b106f625b",
+      "feature": "fingerprint-policy"
+    },
+    {
+      "file": "0048-failed-connections.patch",
+      "sha256": "ad80391c4c5a7022027d93f6d0bc3bed5a4762759a612342ee8b4e71a7c72164",
+      "feature": "failed-connections"
+    },
+    {
+      "file": "0049-transfer-health-check.patch",
+      "sha256": "fdc62e9d99d80b7207f075a92cf68c8e088566aee6af637b047f8eead0d3a15f",
+      "feature": "transfer-check"
+    },
+    {
+      "file": "0050-provider-fallback-urls.patch",
+      "sha256": "db4b14209559b417748fed2fec7ac316c4fbcf9b36d4dbc5742260150df41db3",
+      "feature": "provider-fallback"
+    },
+    {
+      "file": "0051-atomic-geodata-download.patch",
+      "sha256": "d65a6c7ef1b3d2f05841e0bd7cab34f18345ac18e8341c4a641f8754d996f052"
+    },
+    {
+      "file": "0052-desync-binding-peers.patch",
+      "sha256": "1ee4352e09b4334d9406c2aa950aa1446573600212d80ee1d0a1c9d6b39b76c1"
+    },
+    {
+      "file": "0053-download-error-redaction.patch",
+      "sha256": "0112e50ec210b48fa69b560549bf0f6b574007f800cab7611330b20d4a7fa133"
     }
   ],
   "assets": {

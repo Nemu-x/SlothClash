@@ -99,10 +99,11 @@ func (c ConnectionSettings) FixedMixedPort() (int, bool) {
 
 // DesktopPrefs holds app-level preferences persisted to prefs.json alongside profiles.json.
 type DesktopPrefs struct {
-	TUN          TunSettings          `json:"tun"`
-	Traffic      TrafficSettings      `json:"traffic"`
-	Connection   ConnectionSettings   `json:"connection"`
-	Reality      RealitySettings      `json:"reality"`
+	TUN         TunSettings         `json:"tun"`
+	Traffic     TrafficSettings     `json:"traffic"`
+	Connection  ConnectionSettings  `json:"connection"`
+	Reality     RealitySettings     `json:"reality"`
+	Fingerprint FingerprintSettings `json:"fingerprint"`
 	// Desync is the active profile's effective Desync settings, an
 	// in-memory copy (desync_profile.go): settings are stored per profile,
 	// not in prefs.json.

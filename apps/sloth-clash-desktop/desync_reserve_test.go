@@ -65,6 +65,14 @@ func TestDesyncOneFailedCheckAndCancellationNeverTriggerRecovery(t *testing.T) {
 	}
 }
 
+// Probes that found no free fake slot are no evidence against the strategy.
+func TestDesyncBusyChecksNeverTriggerRecovery(t *testing.T) {
+	check := func(context.Context) error { return errDesyncBusyProbe }
+	if confirmDesyncTCPFailure(context.Background(), check, func(context.Context) bool { return true }) {
+		t.Fatal("a busy fake queue replaced a working strategy")
+	}
+}
+
 func TestDesyncUnavailableReserveCannotBePromotedOrLeakRawReason(t *testing.T) {
 	for _, reply := range []string{`{"ok":true,"route":"direct"}`, `{"ok":false,"route":"remote","code":"private node token"}`, `{"ok":false,"route":"blocked","code":"reserve_blocked"}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, reply) }))

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	dlib "github.com/Nemu-x/desync"
+
 	"SlothClashDesktop/internal/desync"
 )
 
@@ -27,6 +29,32 @@ func TestDesyncTCPNeedsAllTargetsAndTwoRounds(t *testing.T) {
 	}, func(_ desync.Candidate, _ int, _ error, _ time.Duration) { records++ })
 	if err != nil || winner.ID != "second" || calls["first"] != 2 || calls["second"] != 6 || calls["unused"] != 0 || records != 2 {
 		t.Fatalf("selection: %s %v %v", winner.ID, err, calls)
+	}
+}
+// What the core answers when a fake got no transmit slot: the library's text,
+// with a deadline in it that must not read as a timeout of the site.
+var errDesyncBusyProbe = fmt.Errorf(`core probe: HTTP 503: Get "https://www.youtube.com/": %w: no TransmitFile slot within 3s: i/o timeout`, dlib.ErrFakeBusy)
+
+func TestDesyncBusyFakeIsRetriedNotBlamed(t *testing.T) {
+	pause := desyncBusyPause
+	desyncBusyPause = time.Millisecond
+	t.Cleanup(func() { desyncBusyPause = pause })
+	if code := desyncErrorCode(errDesyncBusyProbe); code != "busy" {
+		t.Fatalf("code %q", code)
+	}
+	for busy, want := range map[int]string{1: "fake", 100: "record"} { // one busy probe, or a queue that stays full
+		left, calls := busy, 0
+		winner, err := chooseDesyncTCP(context.Background(), []string{"https://a.example/"}, []desync.Candidate{{ID: "fake"}, {ID: "record"}}, func(_ context.Context, c desync.Candidate, _ string) error {
+			calls++
+			if c.ID == "fake" && left > 0 {
+				left--
+				return errDesyncBusyProbe
+			}
+			return nil
+		}, func(desync.Candidate, int, error, time.Duration) {})
+		if err != nil || winner.ID != want || calls > 4 {
+			t.Errorf("busy %d times: winner %q after %d calls, %v", busy, winner.ID, calls, err)
+		}
 	}
 }
 func TestDesyncLateProbeCannotWinAfterCancellation(t *testing.T) {

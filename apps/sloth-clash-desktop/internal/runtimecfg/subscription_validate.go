@@ -161,7 +161,7 @@ func cleanupUnusedProxyProviders(m map[string]any) {
 //  4a. the profile's JavaScript override, when it has one
 //  4b. re-assertion of the invariants a script must not be able to win
 //  5. semantic validation
-//  6. geodata fallback injection
+//  6. geodata defaults
 //
 // Write runs it on every config it generates; Finalize is the entry point for a
 // config that was not generated here (a hand-edited config.yaml under
@@ -212,43 +212,23 @@ func finalizeRuntimeConfigPipelineWithScript(
 	// after validation — validateDNSInvariants self-heals the DNS block, which
 	// re-injects the pool.
 	dropUnroutableFakeIPRange6(m)
-	overlayBundledGeoData(m, dataDir)
+	overlayGeoDataDefaults(m)
 	return nil
 }
 
-// overlayBundledGeoData applies the minimal config nudges that let Mihomo
-// find our shipped geo data without going to the network. It deliberately
-// stays light-touch, mirroring clash-verge-rev's approach:
+// overlayGeoDataDefaults sets the two geo keys the profile leaves open. The
+// databases themselves are not bundled: main's ensureGeoData reads the finished
+// config and fetches the ones it refers to into the profile's workdir root,
+// where mihomo looks by default, before preflight.
 //
-//   - `ensureGeoInDataDir` (called before the pipeline runs) drops
-//     `geoip.dat` / `geosite.dat` / `Country.mmdb` into the profile's
-//     workdir root. Mihomo's default lookup path is exactly that, so we do
-//     NOT need to rewrite the `geoip:` / `geosite:` config fields — mihomo
-//     finds them on its own.
-//   - We set `geodata-mode: true` only if the user has not explicitly set
-//     it themselves (V2Ray-style .dat files are what we ship; mmdb mode
-//     would fail). User overrides are respected so power users running on
-//     MaxMind .mmdb keep their setup.
-//   - We disable `geo-auto-update` because we do not have a known-good
-//     mirror we can trust globally — the default geox-url (cdn.jsdelivr
-//     or mirror.ghproxy) is the very thing that DNS-fails for users behind
-//     restrictive networks and stalls preflight. Auto-update can be turned
-//     back on by the user in the merge template if they have a good mirror.
-//   - We intentionally do NOT delete `geox-url` from the config. Mihomo
-//     uses it only as a fallback when the local files are missing, or for
-//     the on-demand "Update GeoData" action. With local files present and
-//     auto-update off, geox-url is harmless to keep, and dropping it would
-//     prevent the user from using a manual refresh if they want fresher
-//     data than what the app ships.
-//
-// The behaviour: if local geo files exist (the common case after the first
-// successful Connect or after `ensureGeoInDataDir` ran), mihomo uses them
-// and never touches the network. If they are somehow missing, mihomo falls
-// back to its own download path with whatever geox-url is in the config —
-// which may also fail, but we are no longer in a worse position than the
-// user's plain mihomo would be.
-func overlayBundledGeoData(m map[string]any, dataDir string) {
-	_ = dataDir // kept for symmetry; we no longer build paths from it
+//   - geodata-mode: true selects the .dat databases the app has always used, so
+//     existing runtime folders keep working. A profile that says otherwise
+//     keeps its choice.
+//   - geo-auto-update: false keeps the core from downloading on its own
+//     schedule; the app refreshes old databases after a Connect. A profile may
+//     turn it on.
+//   - geox-url stays: it is the first source the app and the core ask.
+func overlayGeoDataDefaults(m map[string]any) {
 	if _, has := m["geodata-mode"]; !has {
 		m["geodata-mode"] = true
 	}
@@ -256,4 +236,3 @@ func overlayBundledGeoData(m map[string]any, dataDir string) {
 		m["geo-auto-update"] = false
 	}
 }
-

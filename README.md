@@ -91,7 +91,7 @@ Prerequisites: **Go 1.25+**, **Node 20+**, **pnpm**, Wails v2 (`go run github.co
 
 ```bash
 pnpm install
-pnpm run desktop:resources   # mihomo sidecar, geo DBs, Sloth service exes, Windows icon → build/
+pnpm run desktop:resources   # mihomo sidecar, Sloth service exes, Windows icon → build/
 pnpm run wails:dev           # or: pnpm run wails:build
 ```
 

@@ -32,7 +32,7 @@ If they are missing, the installer downloads the Microsoft Visual C++ runtime an
 
 ## Third-party services
 
-Privacy information for the services named above: [ipify](https://www.ipify.org/), [ipwho.is](https://ipwhois.io/), [Flagpedia / flagcdn](https://flagpedia.net/), [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [Cloudflare](https://www.cloudflare.com/privacypolicy/), [Google](https://policies.google.com/privacy).
+Privacy information for the services named above: [ipify](https://www.ipify.org/), [ipwho.is](https://ipwhois.io/), [Flagpedia / flagcdn](https://flagpedia.net/), [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement), [jsDelivr](https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net), [Cloudflare](https://www.cloudflare.com/privacypolicy/), [Google](https://policies.google.com/privacy).
 
 ## Removing your data
 

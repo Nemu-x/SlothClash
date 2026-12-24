@@ -16,9 +16,9 @@ import {
   GetRuntimeDiagEvents,
   OpenPathInExplorer,
   ReadServiceLatestLog,
-  ReExtractBundledResources,
   ResetSubscriptionCache,
   RestartCore,
+  UpdateGeoData,
 } from './api/diagnostics'
 import { main } from './api/models'
 import {
@@ -1416,21 +1416,23 @@ function App() {
                     )
                     .finally(() => setToolsBusy(null))
                 }}
-                onReextractBundled={() => {
+                onUpdateGeoData={() => {
                   if (toolsBusy) return
-                  setToolsBusy('reextract')
-                  void ReExtractBundledResources()
+                  setToolsBusy('updateGeo')
+                  void UpdateGeoData()
                     .then(() => {
                       pushToast({
                         kind: 'success',
-                        message: t('ui.advanced.reextractBundled'),
+                        message: t('ui.advanced.geoUpdated'),
                       })
-                      refreshAdvancedInfo()
                     })
                     .catch((e) =>
                       pushToast({ kind: 'error', message: String(e) }),
                     )
-                    .finally(() => setToolsBusy(null))
+                    .finally(() => {
+                      setToolsBusy(null)
+                      refreshAdvancedInfo()
+                    })
                 }}
                 onCopyRuntimeTrace={(text) => {
                   if (!text) return

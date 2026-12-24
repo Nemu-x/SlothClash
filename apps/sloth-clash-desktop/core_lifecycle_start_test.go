@@ -15,8 +15,6 @@ package main
 //     not compiled into the condition on Windows);
 //   - slothDataRoot / resolveMixedPort / pickFreePort / cmd.Start failures,
 //     which need a broken OS rather than a broken input;
-//   - ensureGeoInDataDir failing: the harness app has no embedded geo files,
-//     so the copy is a no-op;
 //   - rule-mode warmup (runConnectJob → RefreshHomeInsight) asks
 //     api.ipify.org directly, which cannot be served locally.
 

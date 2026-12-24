@@ -24,7 +24,7 @@ const NAVIGABLE_SCREENS: Screen[] = [
 
 /**
  * The app-wide Wails event subscriptions (app:state, app:update,
- * app:update:progress, app:navigate, app:install-config).
+ * app:update:progress, app:navigate, app:install-config, geodata:download).
  *
  * One effect per event, each re-subscribing only when its own inputs change,
  * so a re-render of App never drops or doubles a listener. The deep-link
@@ -94,6 +94,25 @@ export function useBackendEvents({
     })
     return () => off()
   }, [])
+
+  // Geo databases are fetched while connecting: say so once per file, a
+  // fallback source for the same file is not news.
+  const geoFileRef = useRef('')
+  useEffect(() => {
+    const off = EventsOn('geodata:download', (payload: unknown) => {
+      const file = String(
+        (payload as { file?: string } | undefined)?.file ?? '',
+      )
+      if (file && file !== geoFileRef.current) {
+        pushToast({
+          kind: 'info',
+          message: t('ui.toasts.geoDownloading', { file }),
+        })
+      }
+      geoFileRef.current = file
+    })
+    return () => off()
+  }, [pushToast, t])
 
   useEffect(() => {
     const off = EventsOn('app:navigate', (payload: unknown) => {

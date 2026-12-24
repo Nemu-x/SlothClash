@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.36 + 45 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 46 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -1135,6 +1135,35 @@ picks P-256 from Firefox's X25519 + P-256 shares fails the handshake (refraction
 #402, fixed upstream in #416, not in metacubex/utls). REALITY and common TLS servers pick X25519.
 
 mihomo: none claimed. Delete when mihomo moves to a utls release with these profiles.
+
+### 0047 TLS: `client-fingerprint-policy`
+
+`chrome` and `firefox` follow the `metacubex/utls` release mihomo pins, Chrome 133 and Firefox 148,
+while subscriptions mean "what the browser sends". A top-level key decides what the generic names
+send:
+
+| Name | `compatibility` (default, no key) | `modern` |
+|---|---|---|
+| `chrome`, `hellochrome_auto` | Chrome 133 | Chrome 155 (0029) |
+| `firefox`, `hellofirefox_auto` | Firefox 148 | Firefox 160 (0046) |
+| `auto` (new name) | Chrome 133 | the newest checked profile, Chrome 155 |
+| versioned names, `random`, `randomized` | unchanged | unchanged |
+| `edge`, `safari`, `ios`, `android`, `360`, `qq` | unchanged | unchanged: no newer profile is checked against a capture |
+
+Any other value of the key fails the config. A proxy without `client-fingerprint` gets none: plain
+TLS keeps Go's hello and REALITY its `chrome` (0041), which follows the policy. The hybrid profile
+(`mlkem-client-fingerprint`, 0031) is resolved at the handshake, and the adaptive key share of 0002
+works on the modern hellos as on the old ones. Authentication is untouched.
+
+`GET /fingerprints` answers `{"policy":"modern","fingerprints":{"chrome":{"client":"Chrome",
+"version":"155","mlkem":true},…}}`: browser names only, nothing of the config. The feature token is
+`fingerprint-policy`; the app sets the key from Settings (see docs/fingerprints.md).
+
+The idea of a client-side policy is ClashFest's (`59890f11`); the code is new. Tests:
+`component/tls` (only generic names move, the JA4 of the modern hellos equals the browser captures),
+`config`, `hub/route`.
+
+mihomo: none claimed. Delete when mihomo's own generic names are current.
 
 ### What else Rerowros/veles changes
 

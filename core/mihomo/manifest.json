@@ -194,6 +194,11 @@
     {
       "file": "0046-tls-firefox160.patch",
       "sha256": "9606216462d7896969f7f084136d4f5e21b39b8ee00a48af4179c26976a6b69d"
+    },
+    {
+      "file": "0047-client-fingerprint-policy.patch",
+      "sha256": "02f647a14d04a377f6869a78b257d52e1649347ad7c095dee8beca439cef1146",
+      "feature": "fingerprint-policy"
     }
   ],
   "assets": {

@@ -1,0 +1,565 @@
+SlothClash core patch 0047: client-fingerprint-policy (what the generic names send).
+
+mihomo's "chrome" and "firefox" follow the utls release it pins: Chrome 133
+and Firefox 148. The top-level key `client-fingerprint-policy: modern` moves
+the generic names to the newest hellos this series carries and checks against
+browser captures, Chrome 155 (0029) and Firefox 160 (0046); without the key,
+or with `compatibility`, every name keeps its meaning. `auto` is a new name:
+the newest checked profile under modern, mihomo's chrome under compatibility.
+Any other value of the key fails the config.
+
+Only generic names move (auto, chrome, firefox, Xray's hellochrome_auto and
+hellofirefox_auto). A versioned name, random and randomized never do, and a
+proxy without client-fingerprint gets none: plain TLS keeps Go's hello, REALITY
+its chrome (0041), which follows the policy like a written "chrome". The
+hybrid profile of 0031 is resolved at the handshake for the same reason.
+
+GET /fingerprints reports the policy and what every name resolves to. It holds
+browser names only, nothing of the config.
+
+The idea of a client-side policy is ClashFest's (59890f11); the code is new.
+
+Tests: component/tls (only generic names move, the JA4 of the modern hellos
+equals the captures, hybrid gate and mlkem-client-fingerprint under both
+policies), config (key absent, valid, invalid, reload), hub/route.
+
+diff --git a/adapter/outbound/reality.go b/adapter/outbound/reality.go
+index ce9f7114..ba055c62 100644
+--- a/adapter/outbound/reality.go
++++ b/adapter/outbound/reality.go
+@@ -74,6 +74,7 @@ func (o RealityOptions) Parse() (*tlsC.RealityConfig, error) {
+ 				log.Warnln("REALITY: ignore mlkem-client-fingerprint: %s", fpErr.Error())
+ 			} else {
+ 				config.MLKEMFingerprint = fingerprint
++				config.MLKEMFingerprintName = o.MLKEMClientFingerprint
+ 			}
+ 		}
+ 
+diff --git a/component/tls/fingerprint_policy.go b/component/tls/fingerprint_policy.go
+new file mode 100644
+index 00000000..5b186a71
+--- /dev/null
++++ b/component/tls/fingerprint_policy.go
+@@ -0,0 +1,114 @@
++package tls
++
++// SlothClash core patch 0047: what the generic client-fingerprint names mean.
++//
++// "chrome" and "firefox" follow the utls release mihomo pins (Chrome 133,
++// Firefox 148), which is older than what the browsers send today. With
++//
++//	client-fingerprint-policy: modern
++//
++// they are the newest hellos this core carries and checks against browser
++// captures: Chrome 155 (0029) and Firefox 160 (0046). Without the key, or with
++// "compatibility", every name keeps the meaning it has in mihomo.
++//
++// "auto" is a new name with either policy: the newest checked profile under
++// modern, mihomo's "chrome" under compatibility.
++//
++// The policy only decides what a generic name resolves to. It never rewrites a
++// versioned name (chrome133, chrome155, firefox148, ...), leaves random and
++// randomized as they are, and adds no fingerprint to a proxy without one: plain
++// TLS without client-fingerprint keeps Go's own hello.
++
++import (
++	"fmt"
++	"strings"
++	"sync/atomic"
++
++	"github.com/metacubex/mihomo/log"
++)
++
++type FingerprintPolicy int32
++
++const (
++	FingerprintCompatibility FingerprintPolicy = iota
++	FingerprintModern
++)
++
++// AutoFingerprint is the client-fingerprint name that follows the policy.
++const AutoFingerprint = "auto"
++
++var fingerprintPolicy atomic.Int32
++
++func (p FingerprintPolicy) String() string {
++	if p == FingerprintModern {
++		return "modern"
++	}
++	return "compatibility"
++}
++
++// ParseFingerprintPolicy parses client-fingerprint-policy; empty is
++// compatibility.
++func ParseFingerprintPolicy(s string) (FingerprintPolicy, error) {
++	switch strings.ToLower(strings.TrimSpace(s)) {
++	case "", "compatibility":
++		return FingerprintCompatibility, nil
++	case "modern":
++		return FingerprintModern, nil
++	}
++	return FingerprintCompatibility, fmt.Errorf("client-fingerprint-policy %q: want modern or compatibility", s)
++}
++
++func GetFingerprintPolicy() FingerprintPolicy { return FingerprintPolicy(fingerprintPolicy.Load()) }
++
++// SetFingerprintPolicy applies to handshakes that start after it.
++func SetFingerprintPolicy(policy FingerprintPolicy) {
++	if fingerprintPolicy.Swap(int32(policy)) != int32(policy) {
++		log.Infoln("Client fingerprint policy: %s", policy)
++	}
++}
++
++// modernFingerprints are the generic names modern moves. A name belongs here
++// only with a profile of that browser that is checked against a capture:
++// "edge", "ios", "android", "360" and "qq" have none and stay as they are.
++var modernFingerprints = map[string]UClientHelloID{
++	AutoFingerprint:     HelloChrome155,
++	"chrome":            HelloChrome155,
++	"hellochrome_auto":  HelloChrome155,
++	"firefox":           HelloFirefox160,
++	"hellofirefox_auto": HelloFirefox160,
++}
++
++// policyFingerprint resolves a name whose meaning the policy decides.
++func policyFingerprint(name string) (UClientHelloID, bool) {
++	if GetFingerprintPolicy() == FingerprintModern {
++		id, ok := modernFingerprints[name]
++		return id, ok
++	}
++	if name == AutoFingerprint {
++		return fingerprints["chrome"], true
++	}
++	return UClientHelloID{}, false
++}
++
++// EffectiveFingerprint describes what a client-fingerprint name sends now.
++type EffectiveFingerprint struct {
++	Client  string `json:"client"`
++	Version string `json:"version"`
++	MLKEM   bool   `json:"mlkem"` // the hello has an X25519MLKEM768 key share
++}
++
++// EffectiveFingerprints resolves every known name under the current policy,
++// for diagnostics. It holds names of browsers only, nothing from the config.
++func EffectiveFingerprints() map[string]EffectiveFingerprint {
++	out := make(map[string]EffectiveFingerprint, len(fingerprints)+1)
++	describe := func(name string) {
++		if id, ok := GetFingerprint(name); ok {
++			out[name] = EffectiveFingerprint{Client: id.Client, Version: id.Version, MLKEM: FingerprintSupportsX25519MLKEM768(id)}
++		}
++	}
++	describe(AutoFingerprint)
++	for name := range fingerprints {
++		describe(name)
++	}
++	return out
++}
+diff --git a/component/tls/fingerprint_policy_test.go b/component/tls/fingerprint_policy_test.go
+new file mode 100644
+index 00000000..0a0e3e1b
+--- /dev/null
++++ b/component/tls/fingerprint_policy_test.go
+@@ -0,0 +1,203 @@
++package tls
++
++import (
++	"bytes"
++	"crypto/ecdh"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/binary"
++	"encoding/hex"
++	"fmt"
++	"slices"
++	"strings"
++	"testing"
++
++	utls "github.com/metacubex/utls"
++)
++
++func withFingerprintPolicy(t *testing.T, policy FingerprintPolicy) {
++	t.Helper()
++	old := GetFingerprintPolicy()
++	SetFingerprintPolicy(policy)
++	t.Cleanup(func() { SetFingerprintPolicy(old) })
++}
++
++func TestParseFingerprintPolicy(t *testing.T) {
++	for in, want := range map[string]FingerprintPolicy{
++		"": FingerprintCompatibility, "compatibility": FingerprintCompatibility,
++		"modern": FingerprintModern, " Modern ": FingerprintModern,
++	} {
++		if got, err := ParseFingerprintPolicy(in); err != nil || got != want {
++			t.Errorf("%q: %v, %v; want %v", in, got, err, want)
++		}
++	}
++	if _, err := ParseFingerprintPolicy("newest"); err == nil {
++		t.Error("an unknown policy was accepted")
++	}
++}
++
++// Only the generic names of the table move; every other name resolves to the
++// same hello under both policies.
++func TestFingerprintPolicyMovesOnlyGenericNames(t *testing.T) {
++	names := []string{AutoFingerprint}
++	for name := range fingerprints {
++		names = append(names, name)
++	}
++	withFingerprintPolicy(t, FingerprintCompatibility)
++	before := map[string]UClientHelloID{}
++	for _, name := range names {
++		before[name], _ = GetFingerprint(name)
++	}
++	if before["chrome"].Version != "133" || before["firefox"].Version != "148" || before[AutoFingerprint] != before["chrome"] {
++		t.Fatalf("compatibility: chrome %v, firefox %v, auto %v", before["chrome"], before["firefox"], before[AutoFingerprint])
++	}
++	SetFingerprintPolicy(FingerprintModern)
++	for _, name := range names {
++		got, ok := GetFingerprint(name)
++		if !ok {
++			t.Errorf("%s does not resolve", name)
++			continue
++		}
++		want, moved := modernFingerprints[name]
++		if !moved {
++			want = before[name]
++		}
++		if got.Client != want.Client || got.Version != want.Version || got.Seed != want.Seed {
++			t.Errorf("modern %s = %s, want %s", name, got.Str(), want.Str())
++		}
++	}
++	for name, version := range map[string]string{"AUTO": "155", "chrome": "155", "firefox": "160", "HelloFirefox_Auto": "160", "chrome133": "133", "hellofirefox_148": "148"} {
++		if got, ok := GetFingerprint(name); !ok || got.Version != version {
++			t.Errorf("modern %s = %s, want version %s", name, got.Str(), version)
++		}
++	}
++	for _, name := range []string{"", "none", "unsafe", "hellogolang"} {
++		if got, ok := GetFingerprint(name); ok {
++			t.Errorf("%q resolves to %s", name, got.Str())
++		}
++	}
++}
++
++// ja4 is the JA4 fingerprint of a ClientHello record for TCP with an SNI.
++func ja4(t *testing.T, record []byte) string {
++	t.Helper()
++	hello := utls.UnmarshalClientHello(record[5:])
++	if hello == nil {
++		t.Fatal("not a ClientHello")
++	}
++	body := record[5+4+2+32:]
++	body = body[1+int(body[0]):]                          // session id
++	body = body[2+int(binary.BigEndian.Uint16(body)):]    // cipher suites
++	body = body[1+int(body[0]):]                          // compression
++	body = body[2 : 2+int(binary.BigEndian.Uint16(body))] // extensions
++	var extensions []string
++	total := 0
++	for len(body) >= 4 {
++		id := binary.BigEndian.Uint16(body)
++		body = body[4+int(binary.BigEndian.Uint16(body[2:])):]
++		if isGREASEValue(id) {
++			continue
++		}
++		total++
++		if id != 0 && id != 16 { // SNI and ALPN are counted, not hashed
++			extensions = append(extensions, fmt.Sprintf("%04x", id))
++		}
++	}
++	var ciphers, signatures []string
++	for _, suite := range hello.CipherSuites {
++		if !isGREASEValue(suite) {
++			ciphers = append(ciphers, fmt.Sprintf("%04x", suite))
++		}
++	}
++	for _, scheme := range hello.SupportedSignatureAlgorithms {
++		if !isGREASEValue(uint16(scheme)) {
++			signatures = append(signatures, fmt.Sprintf("%04x", uint16(scheme)))
++		}
++	}
++	slices.Sort(ciphers)
++	slices.Sort(extensions)
++	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:12] }
++	return fmt.Sprintf("t13d%02d%02dh2_%s_%s", len(ciphers), total,
++		hash(strings.Join(ciphers, ",")), hash(strings.Join(extensions, ",")+"_"+strings.Join(signatures, ",")))
++}
++
++// What modern puts on the wire is what the browser of that version sent when
++// it was captured, not an older hello under a new name.
++func TestModernFingerprintsMatchBrowserCaptures(t *testing.T) {
++	withFingerprintPolicy(t, FingerprintModern)
++	chrome, _ := chrome155Capture(t)
++	firefox := readHelloFixture(t, "testdata/firefox160_clienthellos.hex")[0]
++	if !bytes.HasPrefix(firefox, []byte{22, 3, 1}) {
++		firefox = append([]byte{22, 3, 1, byte(len(firefox) >> 8), byte(len(firefox))}, firefox...)
++	}
++	for name, capture := range map[string][]byte{"chrome": chrome, AutoFingerprint: chrome, "firefox": firefox} {
++		record := buildHelloByName(t, name, &utls.Config{ServerName: "example.com"})
++		if !bytes.HasPrefix(record, []byte{22, 3, 1}) {
++			record = append([]byte{22, 3, 1, byte(len(record) >> 8), byte(len(record))}, record...)
++		}
++		if got, want := ja4(t, record), ja4(t, capture); got != want {
++			t.Errorf("%s sends JA4 %s, the browser sent %s", name, got, want)
++		}
++	}
++}
++
++// mlkem-client-fingerprint is parsed before the policy of the same config
++// applies, so a generic name must resolve at the handshake.
++func TestMLKEMFingerprintFollowsPolicy(t *testing.T) {
++	withFingerprintPolicy(t, FingerprintCompatibility)
++	for name, want := range map[string]string{"chrome": "155", "firefox": "160", "auto": "155", "chrome133": "133"} {
++		SetFingerprintPolicy(FingerprintCompatibility)
++		id, err := ParseRealityMLKEMFingerprint(name)
++		if err != nil {
++			t.Fatal(err)
++		}
++		config := &RealityConfig{MLKEMFingerprint: id, MLKEMFingerprintName: name}
++		SetFingerprintPolicy(FingerprintModern)
++		if got := realityFingerprint(true, utls.HelloIOS_14, config); got.Version != want {
++			t.Errorf("%s: hybrid handshake uses %s, want version %s", name, got.Str(), want)
++		}
++		if got := realityFingerprint(false, utls.HelloIOS_14, config); got != utls.HelloIOS_14 {
++			t.Errorf("%s: classic handshake uses %s", name, got.Str())
++		}
++	}
++}
++
++// The adaptive key share of 0002 works with the modern hellos both ways: a
++// forced hybrid carries the share, a classic attempt carries none.
++func TestModernFingerprintsWithAdaptiveMLKEM(t *testing.T) {
++	withFingerprintPolicy(t, FingerprintModern)
++	defer SetRealityMLKEMPolicy(GetRealityMLKEMPolicy())
++	key, err := ecdh.X25519().GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, name := range []string{AutoFingerprint, "chrome", "firefox"} {
++		id, _ := GetFingerprint(name)
++		for policy, want := range map[RealityMLKEMPolicy]bool{RealityMLKEMOn: true, RealityMLKEMOff: false} {
++			SetRealityMLKEMPolicy(policy)
++			hello := captureRealityHello(t, id, &RealityConfig{PublicKey: key.PublicKey()})
++			got := slices.ContainsFunc(hello.KeyShares, func(share utls.KeyShare) bool { return share.Group == utls.X25519MLKEM768 })
++			if got != want {
++				t.Errorf("%s with reality-mlkem %s: hybrid share %v", name, policy, got)
++			}
++			if len(hello.SessionId) != 32 {
++				t.Errorf("%s: session id %s", name, hex.EncodeToString(hello.SessionId))
++			}
++		}
++	}
++}
++
++func TestEffectiveFingerprints(t *testing.T) {
++	withFingerprintPolicy(t, FingerprintModern)
++	names := EffectiveFingerprints()
++	for name, want := range map[string]EffectiveFingerprint{
++		"auto":      {"Chrome", "155", true},
++		"chrome133": {"Chrome", "133", true},
++		"firefox":   {"Firefox", "160", true},
++		"edge":      {"Edge", "85", false},
++	} {
++		if names[name] != want {
++			t.Errorf("%s: %+v, want %+v", name, names[name], want)
++		}
++	}
++}
+diff --git a/component/tls/reality.go b/component/tls/reality.go
+index c995643a..4bda18ef 100644
+--- a/component/tls/reality.go
++++ b/component/tls/reality.go
+@@ -52,6 +52,10 @@ type RealityConfig struct {
+ 	// handshake that offers X25519MLKEM768 (reality-opts.mlkem-client-fingerprint,
+ 	// SlothClash 0031); nil keeps the configured fingerprint.
+ 	MLKEMFingerprint *UClientHelloID
++	// MLKEMFingerprintName is the name MLKEMFingerprint was parsed from: a
++	// generic one follows client-fingerprint-policy at every handshake
++	// (SlothClash 0047), the config is parsed before the policy applies.
++	MLKEMFingerprintName string
+ }
+ 
+ // RealityMLKEMPolicy decides whether the REALITY ClientHello offers the
+diff --git a/component/tls/reality_mlkem_fingerprint.go b/component/tls/reality_mlkem_fingerprint.go
+index ea6f83d9..f5243a2d 100644
+--- a/component/tls/reality_mlkem_fingerprint.go
++++ b/component/tls/reality_mlkem_fingerprint.go
+@@ -59,6 +59,9 @@ func ParseRealityMLKEMFingerprint(name string) (*UClientHelloID, error) {
+ // mlkem-client-fingerprint when it offers the hybrid share, else fingerprint.
+ func realityFingerprint(useMLKEM bool, fingerprint UClientHelloID, config *RealityConfig) UClientHelloID {
+ 	if useMLKEM && config.MLKEMFingerprint != nil {
++		if id, ok := policyFingerprint(config.MLKEMFingerprintName); ok { // SlothClash 0047
++			return id
++		}
+ 		return *config.MLKEMFingerprint
+ 	}
+ 	return fingerprint
+diff --git a/component/tls/utls.go b/component/tls/utls.go
+index c1e516af..41c07917 100644
+--- a/component/tls/utls.go
++++ b/component/tls/utls.go
+@@ -48,7 +48,7 @@ func GetFingerprint(clientFingerprint string) (UClientHelloID, bool) {
+ 		if xrayNoUTLS[lower] {
+ 			return UClientHelloID{}, false
+ 		}
+-		if _, ok := xrayFingerprints[lower]; ok {
++		if _, ok := xrayFingerprints[lower]; ok || lower == AutoFingerprint {
+ 			clientFingerprint = lower
+ 		}
+ 	}
+@@ -56,6 +56,12 @@ func GetFingerprint(clientFingerprint string) (UClientHelloID, bool) {
+ 		return UClientHelloID{}, false
+ 	}
+ 
++	// SlothClash 0047: what a generic name means depends on the policy
++	if fingerprint, ok := policyFingerprint(clientFingerprint); ok {
++		log.Debugln("use policy fingerprint:%s %s", fingerprint.Client, fingerprint.Version)
++		return fingerprint, true
++	}
++
+ 	if clientFingerprint == "random" {
+ 		fingerprint := randomFingerprint()
+ 		log.Debugln("use initial random HelloID:%s", fingerprint.Client)
+diff --git a/config/config.go b/config/config.go
+index e30b0788..7baa99b7 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -490,6 +490,7 @@ type RawConfig struct {
+ 	DisableKeepAlive              bool                    `yaml:"disable-keep-alive" json:"disable-keep-alive"`
+ 	RealityClientVersion          string                  `yaml:"reality-client-version" json:"reality-client-version"`
+ 	RealityMLKEM                  string                  `yaml:"reality-mlkem" json:"reality-mlkem"`
++	ClientFingerprintPolicy       string                  `yaml:"client-fingerprint-policy" json:"client-fingerprint-policy"` // SlothClash core patch 0047
+ 
+ 	ProxyProvider map[string]map[string]any `yaml:"proxy-providers" json:"proxy-providers"`
+ 	RuleProvider  map[string]map[string]any `yaml:"rule-providers" json:"rule-providers"`
+diff --git a/config/fingerprint_policy_test.go b/config/fingerprint_policy_test.go
+new file mode 100644
+index 00000000..c168b4cc
+--- /dev/null
++++ b/config/fingerprint_policy_test.go
+@@ -0,0 +1,27 @@
++package config
++
++import (
++	"testing"
++
++	tlsC "github.com/metacubex/mihomo/component/tls"
++)
++
++// SlothClash core patch 0047: the key, its default and a bad value.
++func TestClientFingerprintPolicyKey(t *testing.T) {
++	for in, want := range map[string]tlsC.FingerprintPolicy{
++		"mode: rule\n": tlsC.FingerprintCompatibility,
++		"client-fingerprint-policy: compatibility\n":      tlsC.FingerprintCompatibility,
++		"client-fingerprint-policy: modern\nmode: rule\n": tlsC.FingerprintModern,
++	} {
++		cfg, err := Parse([]byte(in))
++		if err != nil {
++			t.Fatalf("%q: %v", in, err)
++		}
++		if cfg.Reality.Fingerprint != want {
++			t.Errorf("%q: policy %v, want %v", in, cfg.Reality.Fingerprint, want)
++		}
++	}
++	if _, err := Parse([]byte("client-fingerprint-policy: latest\n")); err == nil {
++		t.Error("an unknown policy loads")
++	}
++}
+diff --git a/config/reality.go b/config/reality.go
+index ff6651d6..db80607a 100644
+--- a/config/reality.go
++++ b/config/reality.go
+@@ -10,6 +10,9 @@ import (
+ type Reality struct {
+ 	ClientVersion [3]byte
+ 	MLKEM         tlsC.RealityMLKEMPolicy
++	// Fingerprint is client-fingerprint-policy (SlothClash core patch 0047);
++	// it covers every uTLS handshake, not only REALITY.
++	Fingerprint tlsC.FingerprintPolicy
+ }
+ 
+ func parseReality(cfg *RawConfig) (*Reality, error) {
+@@ -21,5 +24,9 @@ func parseReality(cfg *RawConfig) (*Reality, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &Reality{ClientVersion: version, MLKEM: policy}, nil
++	fingerprint, err := tlsC.ParseFingerprintPolicy(cfg.ClientFingerprintPolicy)
++	if err != nil {
++		return nil, err
++	}
++	return &Reality{ClientVersion: version, MLKEM: policy, Fingerprint: fingerprint}, nil
+ }
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 716b818b..2d3d205d 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -222,6 +222,7 @@ func updateTun(general *config.General) {
+ 
+ func updateReality(c *config.Reality) {
+ 	tlsC.ApplyRealityPolicy(c.ClientVersion, c.MLKEM)
++	tlsC.SetFingerprintPolicy(c.Fingerprint) // SlothClash core patch 0047
+ }
+ 
+ func updateExperimental(c *config.Experimental) {
+diff --git a/hub/route/fingerprints.go b/hub/route/fingerprints.go
+new file mode 100644
+index 00000000..4a831019
+--- /dev/null
++++ b/hub/route/fingerprints.go
+@@ -0,0 +1,19 @@
++package route
++
++// SlothClash core patch 0047: GET /fingerprints, what each client-fingerprint
++// name sends under the current client-fingerprint-policy. Browser names and
++// versions only, nothing from the proxies.
++
++import (
++	tlsC "github.com/metacubex/mihomo/component/tls"
++
++	"github.com/metacubex/chi/render"
++	"github.com/metacubex/http"
++)
++
++func getFingerprints(w http.ResponseWriter, r *http.Request) {
++	render.JSON(w, r, render.M{
++		"policy": tlsC.GetFingerprintPolicy().String(),
++		"names":  tlsC.EffectiveFingerprints(),
++	})
++}
+diff --git a/hub/route/server.go b/hub/route/server.go
+index 6d37d480..80d0690c 100644
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -133,6 +133,7 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+ 		r.Mount("/providers/proxies", proxyProviderRouter())
+ 		r.Mount("/providers/rules", ruleProviderRouter())
+ 		r.Mount("/cache", cacheRouter())
++		r.Get("/fingerprints", getFingerprints) // SlothClash core patch 0047
+ 		r.Mount("/dns", dnsRouter())
+ 		r.Mount("/storage", storageRouter())
+ 		if !embedMode { // disallow restart in embed mode
+diff --git a/transport/restls/restls.go b/transport/restls/restls.go
+index ce2c809d..46031b28 100644
+--- a/transport/restls/restls.go
++++ b/transport/restls/restls.go
+@@ -3,8 +3,10 @@ package restls
+ import (
+ 	"context"
+ 	"net"
++	"strings"
+ 
+ 	"github.com/metacubex/mihomo/component/ca"
++	tlsC "github.com/metacubex/mihomo/component/tls"
+ 	"github.com/metacubex/mihomo/ntp"
+ 
+ 	tls "github.com/metacubex/restls-client-go"
+@@ -25,6 +27,9 @@ func (r *Restls) Upstream() any {
+ type Config = tls.Config
+ 
+ func NewRestlsConfig(serverName, password, versionHint, restlsScript, clientID string) (*Config, error) {
++	if strings.EqualFold(clientID, tlsC.AutoFingerprint) {
++		clientID = "chrome" // SlothClash core patch 0047: Restls has parrots of its own, the policy does not reach them
++	}
+ 	config, err := tls.NewRestlsConfig(serverName, password, versionHint, restlsScript, clientID)
+ 	if err != nil {
+ 		return nil, err

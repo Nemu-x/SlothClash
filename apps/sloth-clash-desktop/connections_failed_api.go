@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+
+	"SlothClashDesktop/internal/runtimecfg"
 )
 
 // FailedConnection is a connection whose outbound could not be reached. The
-// core (patch 0048) keeps the last 256 of them in memory; the error text comes
-// redacted from there.
+// core (patch 0048) keeps the last ones in memory, bounded by the section
+// runtimecfg writes; the error text comes redacted from there.
 type FailedConnection struct {
 	ID          string         `json:"id"`
 	Metadata    ConnectionMeta `json:"metadata"`
@@ -26,13 +29,12 @@ type FailedConnection struct {
 // FailedConnectionsOverview is the Failed view of the Connections screen.
 type FailedConnectionsOverview struct {
 	Supported   bool               `json:"supported"` // false: the core has no such list
-	Total       int64              `json:"total"`     // since the core started or the last clear
 	Connections []FailedConnection `json:"connections"`
 	LastError   string             `json:"lastError,omitempty"`
 }
 
 // maxFailedConnections is the core's own bound, kept here as well.
-const maxFailedConnections = 256
+const maxFailedConnections = runtimecfg.FailedConnectionsSize
 
 func (a *App) coreEndpoint() (ep, secret string) {
 	a.mu.RLock()
@@ -69,19 +71,20 @@ func (a *App) FetchFailedConnections() FailedConnectionsOverview {
 		return out
 	}
 	var raw struct {
-		FailedTotal int64              `json:"failedTotal"`
 		Connections []FailedConnection `json:"connections"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		out.LastError = err.Error()
 		return out
 	}
-	out.Total = raw.FailedTotal
-	out.Connections = append(out.Connections, raw.Connections[:min(len(raw.Connections), maxFailedConnections)]...)
+	rows := raw.Connections // oldest first
+	rows = rows[max(0, len(rows)-maxFailedConnections):]
+	slices.Reverse(rows)
+	out.Connections = append(out.Connections, rows...)
 	return out
 }
 
-// ClearFailedConnections empties the core's list and its counter.
+// ClearFailedConnections empties the core's list.
 func (a *App) ClearFailedConnections() error {
 	ep, secret := a.coreEndpoint()
 	if ep == "" {

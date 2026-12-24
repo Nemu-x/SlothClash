@@ -98,6 +98,7 @@ var canonicalRuntimeKeyOrder = []string{
 	"reality-mlkem",
 	"reality-client-version",
 	"client-fingerprint-policy", // core patch 0047
+	"failed-connections",        // core patch 0048
 	// Inbound listener APIs (mihomo's modern way to expose multiple inbounds
 	// without bouncing the global `mixed-port`). These go between hosts and
 	// the routing payload because they are "what the core listens on" rather
@@ -127,6 +128,7 @@ var slothRuntimeKeys = []string{
 	"reality-mlkem",             // patch 0003
 	"reality-client-version",    // patch 0003
 	"client-fingerprint-policy", // patch 0047
+	"failed-connections",        // patch 0048 (Citrus)
 	"tcp-connect-timeout",       // patch 0013 (Citrus)
 	"geox-sha256",               // patch 0027 (Citrus)
 }

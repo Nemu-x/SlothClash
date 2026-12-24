@@ -74,7 +74,7 @@ export function ConnectionsPage({
             <button
               type="button"
               className="btn"
-              disabled={!view.failed?.total}
+              disabled={!view.failed?.connections?.length}
               onClick={onClearFailed}
             >
               {t('ui.connections.clearFailed')}
@@ -100,7 +100,7 @@ export function ConnectionsPage({
               {id === 'active'
                 ? t('ui.connections.active')
                 : t('ui.connections.failed', {
-                    total: view.failed?.total ?? 0,
+                    total: view.failed?.connections?.length ?? 0,
                   })}
             </button>
           ))}

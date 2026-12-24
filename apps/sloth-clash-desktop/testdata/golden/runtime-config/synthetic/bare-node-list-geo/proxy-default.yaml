@@ -52,6 +52,10 @@ geoip: {{DATA_DIR}}/geo/geoip.dat
 geosite: {{DATA_DIR}}/geo/geosite.dat
 reality-mlkem: auto
 client-fingerprint-policy: modern
+failed-connections:
+    enable: true
+    max-age: 3600
+    size: 256
 proxy-providers:
     sub1:
         health-check:

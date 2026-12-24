@@ -61,7 +61,9 @@ type FingerprintStatus struct {
 // fingerprintStatusNames are the names Settings lists, in this order.
 var fingerprintStatusNames = []string{"auto", "chrome", "firefox", "safari", "edge", "ios", "android"}
 
-// GetFingerprintStatus asks the running core (GET /fingerprints).
+const clientFingerprintsPath = "/configs/client-fingerprints"
+
+// GetFingerprintStatus asks the running core (GET /configs/client-fingerprints).
 func (a *App) GetFingerprintStatus() FingerprintStatus {
 	out := FingerprintStatus{Supported: coreHasFingerprintPolicy(), Names: []EffectiveFingerprint{}}
 	a.mu.RLock()
@@ -81,30 +83,31 @@ func (a *App) GetFingerprintStatus() FingerprintStatus {
 }
 
 func fetchFingerprintStatus(ctx context.Context, ep, secret string, out *FingerprintStatus) error {
-	resp, err := coreDoWithEndpoint(ctx, ep, secret, http.MethodGet, "/fingerprints", nil)
+	resp, err := coreDoWithEndpoint(ctx, ep, secret, http.MethodGet, clientFingerprintsPath, nil)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET /fingerprints: HTTP %s", resp.Status)
+		return fmt.Errorf("GET %s: HTTP %s", clientFingerprintsPath, resp.Status)
 	}
-	body, err := readBounded(resp.Body, "GET /fingerprints", 64<<10)
+	body, err := readBounded(resp.Body, "GET "+clientFingerprintsPath, 64<<10)
 	if err != nil {
 		return err
 	}
 	var raw struct {
-		Policy       string                          `json:"policy"`
-		Fingerprints map[string]EffectiveFingerprint `json:"fingerprints"`
+		Policy       string                 `json:"policy"`
+		Fingerprints []EffectiveFingerprint `json:"fingerprints"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return err
 	}
 	out.Running, out.Policy = true, raw.Policy
 	for _, name := range fingerprintStatusNames {
-		if fp, ok := raw.Fingerprints[name]; ok {
-			fp.Name = name
-			out.Names = append(out.Names, fp)
+		for _, fp := range raw.Fingerprints {
+			if fp.Name == name {
+				out.Names = append(out.Names, fp)
+			}
 		}
 	}
 	return nil

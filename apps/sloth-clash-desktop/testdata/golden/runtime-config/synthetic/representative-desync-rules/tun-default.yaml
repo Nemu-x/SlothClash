@@ -49,6 +49,10 @@ geo-auto-update: true
 geo-update-interval: 72
 reality-mlkem: auto
 client-fingerprint-policy: modern
+failed-connections:
+    enable: true
+    max-age: 3600
+    size: 256
 proxies:
     - cipher: aes-128-gcm
       name: n1

@@ -197,12 +197,12 @@
     },
     {
       "file": "0047-client-fingerprint-policy.patch",
-      "sha256": "02f647a14d04a377f6869a78b257d52e1649347ad7c095dee8beca439cef1146",
+      "sha256": "068a5465287d0238a8379e8f13d5160b36204e13994b1f0ddf64a33b106f625b",
       "feature": "fingerprint-policy"
     },
     {
       "file": "0048-failed-connections.patch",
-      "sha256": "1675695a07a63ac823b86cc2329e7e1bd3fca7b9ea3ee5aa6a2a3547db4f5d69",
+      "sha256": "ad80391c4c5a7022027d93f6d0bc3bed5a4762759a612342ee8b4e71a7c72164",
       "feature": "failed-connections"
     },
     {

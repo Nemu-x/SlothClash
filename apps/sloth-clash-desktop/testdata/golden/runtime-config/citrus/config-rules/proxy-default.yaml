@@ -48,6 +48,10 @@ geodata-mode: true
 geo-auto-update: false
 reality-mlkem: auto
 client-fingerprint-policy: modern
+failed-connections:
+    enable: true
+    max-age: 3600
+    size: 256
 proxies:
     - cipher: chacha20-ietf-poly1305
       name: ss1

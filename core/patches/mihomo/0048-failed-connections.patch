@@ -5,19 +5,191 @@ shows up in the log only. The tunnel now records it once its retries are over:
 time, metadata, rule, chain and the error, for TCP and UDP. A REJECT rule is
 not a failure and is not recorded.
 
-The history is a ring of 256 records in memory, never on disk. An error is cut
+The history is off until the top-level key turns it on:
+
+  failed-connections: { enable: true, size: 200, max-age: 600 }
+
+size is 1-1000 (default 200), max-age 1-86400 seconds (default 600). It lives in
+memory, never on disk. GET takes ?limit=N and answers 404 while it is off. An error is cut
 to 512 bytes and goes through the redaction of 0035 (URLs lose user info and
 query), the inbound user name is dropped. /connections gains failedTotal, the
-number since the start or the last DELETE.
+number since the start; DELETE clears the records only.
 
-The endpoint and its shape follow Rerowros/veles (02c91175); the store and the
-hooks are new, without the rest of its API.
+The endpoint and its shape follow Rerowros/veles (02c91175), the key and its
+bounds getmikan/Citrus#244; the store and the hooks are new. Unlike Citrus an
+entry keeps the source address and the process, which a desktop client shows.
 
-Tests: tunnel/statistic (ring bound, clear, redaction, concurrent use), tunnel
-(what is recorded and what is not), hub/route. Feature token: failed-connections.
+Tests: tunnel/statistic (bounds, expiry, clear, redaction, concurrent use), tunnel
+(what is recorded and what is not), hub/route, config. Feature token: failed-connections.
 
+diff --git a/config/config.go b/config/config.go
+index 7baa99b7..d4f644d6 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -233,6 +233,8 @@ type Config struct {
+ 	Sniffer       *sniffer.Config
+ 	TLS           *TLS
+ 	Reality       *Reality
++	// SlothClash core patch 0048
++	FailedConnections *FailedConnections
+ }
+ 
+ type RawCors struct {
+@@ -491,6 +493,7 @@ type RawConfig struct {
+ 	RealityClientVersion          string                  `yaml:"reality-client-version" json:"reality-client-version"`
+ 	RealityMLKEM                  string                  `yaml:"reality-mlkem" json:"reality-mlkem"`
+ 	ClientFingerprintPolicy       string                  `yaml:"client-fingerprint-policy" json:"client-fingerprint-policy"` // SlothClash core patch 0047
++	FailedConnections             RawFailedConnections    `yaml:"failed-connections" json:"failed-connections"`               // SlothClash core patch 0048
+ 
+ 	ProxyProvider map[string]map[string]any `yaml:"proxy-providers" json:"proxy-providers"`
+ 	RuleProvider  map[string]map[string]any `yaml:"rule-providers" json:"rule-providers"`
+@@ -703,6 +706,11 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
+ 	}
+ 	config.Reality = reality
+ 
++	config.FailedConnections, err = parseFailedConnections(rawCfg.FailedConnections)
++	if err != nil {
++		return nil, err
++	}
++
+ 	iptables, err := parseIPTables(rawCfg)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/config/failed_connections.go b/config/failed_connections.go
+new file mode 100644
+index 00000000..bc4d4e22
+--- /dev/null
++++ b/config/failed_connections.go
+@@ -0,0 +1,43 @@
++package config
++
++import (
++	"fmt"
++	"time"
++
++	"github.com/metacubex/mihomo/tunnel/statistic"
++)
++
++// SlothClash core patch 0048: the `failed-connections` section, as in Citrus.
++
++// RawFailedConnections is the section as written.
++type RawFailedConnections struct {
++	Enable bool `yaml:"enable" json:"enable"`
++	Size   int  `yaml:"size" json:"size"`
++	MaxAge int  `yaml:"max-age" json:"max-age"` // seconds
++}
++
++// FailedConnections holds the bounds; Size is 0 when the history is off.
++type FailedConnections struct {
++	Size   int
++	MaxAge time.Duration
++}
++
++func parseFailedConnections(raw RawFailedConnections) (*FailedConnections, error) {
++	size, maxAge := raw.Size, time.Duration(raw.MaxAge)*time.Second
++	if raw.Size == 0 {
++		size = statistic.DefaultFailedSize
++	}
++	if raw.MaxAge == 0 {
++		maxAge = statistic.DefaultFailedMaxAge
++	}
++	if size < 0 || size > statistic.MaxFailedSize {
++		return nil, fmt.Errorf("failed-connections.size must be 1-%d", statistic.MaxFailedSize)
++	}
++	if raw.MaxAge < 0 || raw.MaxAge > int(statistic.MaxFailedMaxAge/time.Second) {
++		return nil, fmt.Errorf("failed-connections.max-age must be 1-%d seconds", int(statistic.MaxFailedMaxAge/time.Second))
++	}
++	if !raw.Enable {
++		return &FailedConnections{}, nil
++	}
++	return &FailedConnections{Size: size, MaxAge: maxAge}, nil
++}
+diff --git a/config/failed_connections_test.go b/config/failed_connections_test.go
+new file mode 100644
+index 00000000..95ac647e
+--- /dev/null
++++ b/config/failed_connections_test.go
+@@ -0,0 +1,29 @@
++package config
++
++import (
++	"testing"
++	"time"
++)
++
++// SlothClash core patch 0048: the key, its defaults and its bounds.
++func TestFailedConnectionsKey(t *testing.T) {
++	for in, want := range map[string]FailedConnections{
++		"mode: rule\n": {},
++		"failed-connections: {enable: false, size: 5}\n":                   {},
++		"failed-connections: {enable: true}\n":                             {Size: 200, MaxAge: 10 * time.Minute},
++		"failed-connections: {enable: true, size: 1000, max-age: 86400}\n": {Size: 1000, MaxAge: 24 * time.Hour},
++	} {
++		cfg, err := Parse([]byte(in))
++		if err != nil {
++			t.Fatalf("%q: %v", in, err)
++		}
++		if *cfg.FailedConnections != want {
++			t.Errorf("%q: %+v, want %+v", in, *cfg.FailedConnections, want)
++		}
++	}
++	for _, in := range []string{"{size: 1001}", "{size: -1}", "{max-age: 86401}", "{max-age: -1}"} {
++		if _, err := Parse([]byte("failed-connections: " + in + "\n")); err == nil {
++			t.Errorf("%s loads", in)
++		}
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 2d3d205d..8847adb0 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -41,6 +41,7 @@ import (
+ 	"github.com/metacubex/mihomo/log"
+ 	"github.com/metacubex/mihomo/ntp/ntp"
+ 	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
+ )
+ 
+ var mux sync.Mutex
+@@ -103,6 +104,7 @@ func ApplyConfig(cfg *config.Config, force bool) {
+ 
+ 	updateExperimental(cfg.Experimental)
+ 	updateReality(cfg.Reality)
++	updateFailedConnections(cfg.FailedConnections)
+ 	updateUsers(cfg.Users)
+ 	updateProxies(cfg.Proxies, cfg.Providers)
+ 	updateRules(cfg.Rules, cfg.SubRules, cfg.RuleProviders)
+@@ -220,6 +222,14 @@ func updateTun(general *config.General) {
+ 	listener.ReCreateTun(general.Tun, tunnel.Tunnel)
+ }
+ 
++// updateFailedConnections applies `failed-connections` (SlothClash core patch 0048).
++func updateFailedConnections(c *config.FailedConnections) {
++	if c == nil {
++		c = &config.FailedConnections{}
++	}
++	statistic.DefaultManager.SetFailedHistory(c.Size, c.MaxAge)
++}
++
+ func updateReality(c *config.Reality) {
+ 	tlsC.ApplyRealityPolicy(c.ClientVersion, c.MLKEM)
+ 	tlsC.SetFingerprintPolicy(c.Fingerprint) // SlothClash core patch 0047
+diff --git a/hub/route/configs.go b/hub/route/configs.go
+index 2b8de7ce..1181159b 100644
+--- a/hub/route/configs.go
++++ b/hub/route/configs.go
+@@ -25,7 +25,8 @@ import (
+ func configRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/", getConfigs)
+-	r.Get("/client-fingerprints", getClientFingerprints) // SlothClash core patch 0047
++	// SlothClash core patch 0047
++	r.Get("/client-fingerprints", getClientFingerprints)
+ 	if !embedMode { // disallow update/patch configs in embed mode
+ 		r.Put("/", updateConfigs)
+ 		r.Post("/geo", updateGeoDatabases)
 diff --git a/hub/route/connections.go b/hub/route/connections.go
-index ddfa6c58..19ebf1b3 100644
+index ddfa6c58..04319804 100644
 --- a/hub/route/connections.go
 +++ b/hub/route/connections.go
 @@ -17,6 +17,8 @@ func connectionRouter() http.Handler {
@@ -29,13 +201,31 @@ index ddfa6c58..19ebf1b3 100644
  	r.Delete("/{id}", closeConnection)
  	return r
  }
-@@ -85,3 +87,12 @@ func closeAllConnections(w http.ResponseWriter, r *http.Request) {
+@@ -85,3 +87,30 @@ func closeAllConnections(w http.ResponseWriter, r *http.Request) {
  	})
  	render.NoContent(w, r)
  }
 +
++// getFailedConnections serves GET /connections/failed, oldest first; limit
++// keeps the newest ones. 404 while `failed-connections` is off.
 +func getFailedConnections(w http.ResponseWriter, r *http.Request) {
-+	render.JSON(w, r, statistic.DefaultManager.FailedSnapshot())
++	if !statistic.DefaultManager.FailedHistoryEnabled() {
++		render.Status(r, http.StatusNotFound)
++		render.JSON(w, r, newError("the history is off, set failed-connections.enable"))
++		return
++	}
++	limit := 0
++	if s := r.URL.Query().Get("limit"); s != "" {
++		n, err := strconv.Atoi(s)
++		if err != nil || n < 1 {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("limit must be a positive number"))
++			return
++		}
++		limit = n
++	}
++	w.Header().Set("Cache-Control", "no-store")
++	render.JSON(w, r, statistic.DefaultManager.FailedSnapshot(limit))
 +}
 +
 +func clearFailedConnections(w http.ResponseWriter, r *http.Request) {
@@ -44,10 +234,10 @@ index ddfa6c58..19ebf1b3 100644
 +}
 diff --git a/hub/route/connections_failed_test.go b/hub/route/connections_failed_test.go
 new file mode 100644
-index 00000000..9166e59f
+index 00000000..09b9ebd1
 --- /dev/null
 +++ b/hub/route/connections_failed_test.go
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,60 @@
 +package route
 +
 +import (
@@ -64,8 +254,7 @@ index 00000000..9166e59f
 +)
 +
 +func TestFailedConnectionsRoute(t *testing.T) {
-+	statistic.DefaultManager.ClearFailed()
-+	defer statistic.DefaultManager.ClearFailed()
++	defer statistic.DefaultManager.SetFailedHistory(0, 0)
 +	do := func(method, path string) *httptest.ResponseRecorder {
 +		w := httptest.NewRecorder()
 +		connectionRouter().ServeHTTP(w, httptest.NewRequest(method, path, nil))
@@ -81,6 +270,13 @@ index 00000000..9166e59f
 +		}
 +		return
 +	}
++	if w := do(http.MethodGet, "/failed"); w.Code != http.StatusNotFound {
++		t.Errorf("GET /failed while off: %d", w.Code)
++	}
++	if w := do(http.MethodDelete, "/failed"); w.Code != http.StatusNoContent {
++		t.Errorf("DELETE /failed while off: %d", w.Code)
++	}
++	statistic.DefaultManager.SetFailedHistory(10, time.Hour)
 +	before := get()
 +	if before.Connections == nil {
 +		t.Error("an empty history must be [], not null")
@@ -88,6 +284,11 @@ index 00000000..9166e59f
 +	statistic.DefaultManager.RecordFailed(&C.Metadata{Host: "example.com", DstPort: 443}, time.Now(), nil, nil, nil, errors.New("i/o timeout"))
 +	if got := get(); got.FailedTotal != before.FailedTotal+1 || len(got.Connections) != 1 {
 +		t.Errorf("after a failure: %+v", got)
++	}
++	for query, code := range map[string]int{"1": 200, "0": 400, "-1": 400, "x": 400} {
++		if w := do(http.MethodGet, "/failed?limit="+query); w.Code != code {
++			t.Errorf("limit=%s: %d", query, w.Code)
++		}
 +	}
 +	// "failed" is not taken for a connection id
 +	if w := do(http.MethodDelete, "/failed"); w.Code != http.StatusNoContent {
@@ -99,10 +300,10 @@ index 00000000..9166e59f
 +}
 diff --git a/tunnel/failed.go b/tunnel/failed.go
 new file mode 100644
-index 00000000..86697fc3
+index 00000000..b52c1c21
 --- /dev/null
 +++ b/tunnel/failed.go
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +package tunnel
 +
 +import (
@@ -120,6 +321,9 @@ index 00000000..86697fc3
 +// GET /connections/failed (SlothClash core patch 0048): once per connection,
 +// after the retries. A connection a REJECT rule refused is not a failure.
 +func recordFailed(metadata, dialMetadata *C.Metadata, rule C.Rule, proxy C.ProxyAdapter, err error, start time.Time) {
++	if !statistic.DefaultManager.FailedHistoryEnabled() {
++		return
++	}
 +	chain, providers, node := failedChain(proxy, dialMetadata)
 +	if node != nil && (node.Type() == C.Reject || node.Type() == C.RejectDrop) {
 +		return
@@ -149,7 +353,7 @@ index 00000000..86697fc3
 +}
 diff --git a/tunnel/failed_test.go b/tunnel/failed_test.go
 new file mode 100644
-index 00000000..3470bfb1
+index 00000000..2c4cba28
 --- /dev/null
 +++ b/tunnel/failed_test.go
 @@ -0,0 +1,61 @@
@@ -183,8 +387,8 @@ index 00000000..3470bfb1
 +}
 +
 +func TestRecordFailedChain(t *testing.T) {
-+	statistic.DefaultManager.ClearFailed()
-+	defer statistic.DefaultManager.ClearFailed()
++	statistic.DefaultManager.SetFailedHistory(10, time.Hour)
++	defer statistic.DefaultManager.SetFailedHistory(0, 0)
 +	metadata := &C.Metadata{NetWork: C.TCP, Host: "example.com", DstPort: 443}
 +	dialErr := errors.New("i/o timeout")
 +
@@ -194,7 +398,7 @@ index 00000000..3470bfb1
 +	// a group that points at REJECT refuses on purpose, whatever its name is
 +	recordFailed(metadata, metadata, nil, group("ADS", &failedProxy{name: "REJECT", kind: C.Reject}), dialErr, time.Now())
 +
-+	got := statistic.DefaultManager.FailedSnapshot().Connections
++	got := statistic.DefaultManager.FailedSnapshot(0).Connections
 +	if len(got) != 2 {
 +		t.Fatalf("%d entries, want 2", len(got))
 +	}
@@ -216,16 +420,21 @@ index 00000000..3470bfb1
 +}
 diff --git a/tunnel/statistic/failed.go b/tunnel/statistic/failed.go
 new file mode 100644
-index 00000000..aedf8767
+index 00000000..d4a629c9
 --- /dev/null
 +++ b/tunnel/statistic/failed.go
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,210 @@
 +package statistic
 +
 +// SlothClash core patch 0048: a bounded history of connections that never came
 +// up. /connections only lists live ones, so a site that fails to open leaves no
 +// trace outside the log. Each entry keeps the shape of a live connection
 +// (TrackerInfo) plus the error and how long the attempt took.
++//
++// The history is off until `failed-connections` turns it on; the key, its
++// bounds and the API are those of Citrus (getmikan/Citrus#244). Unlike there,
++// an entry keeps the source address and the process, which a desktop client
++// shows: they stay in memory and behind the controller's secret.
 +
 +import (
 +	"net/url"
@@ -242,8 +451,11 @@ index 00000000..aedf8767
 +)
 +
 +const (
-+	// failedLimit is how many failures are kept; older ones are dropped.
-+	failedLimit = 256
++	DefaultFailedSize   = 200
++	MaxFailedSize       = 1000
++	DefaultFailedMaxAge = 10 * time.Minute
++	MaxFailedMaxAge     = 24 * time.Hour
++
 +	// failedErrorLimit bounds the error text of one entry, in bytes.
 +	failedErrorLimit = 512
 +)
@@ -261,38 +473,84 @@ index 00000000..aedf8767
 +}
 +
 +// FailedSnapshot is the response of GET /connections/failed: FailedTotal counts
-+// every failure since the start, Connections are the latest ones, oldest first.
++// every failure since the history was turned on, Connections are the latest ones, oldest first.
 +type FailedSnapshot struct {
 +	FailedTotal int64               `json:"failedTotal"`
 +	Connections []*FailedConnection `json:"connections"`
 +}
 +
-+// failedLog is a ring of the latest failures. The zero value is ready.
++// failedLog holds the latest failures, at most size of them and none longer
++// than maxAge. The zero value is off.
 +type failedLog struct {
-+	mu    sync.Mutex
-+	total int64
-+	head  int // the oldest entry once the ring is full
-+	ring  []*FailedConnection
++	mu     sync.Mutex
++	size   int
++	maxAge time.Duration
++	total  int64
++	list   []failedEntry // oldest first
++}
++
++type failedEntry struct {
++	added time.Time
++	fc    *FailedConnection
++}
++
++// configure sets the bounds; size 0 turns the history off and drops it.
++func (l *failedLog) configure(size int, maxAge time.Duration) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	l.size, l.maxAge = size, maxAge
++	if size <= 0 {
++		l.size, l.total, l.list = 0, 0, nil
++	}
++	l.trimLocked()
++}
++
++func (l *failedLog) enabled() bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.size > 0
 +}
 +
 +func (l *failedLog) add(fc *FailedConnection) {
 +	l.mu.Lock()
 +	defer l.mu.Unlock()
-+	l.total++
-+	if len(l.ring) < failedLimit {
-+		l.ring = append(l.ring, fc)
-+		return
++	if l.size == 0 {
++		return // turned off meanwhile
 +	}
-+	l.ring[l.head] = fc
-+	l.head = (l.head + 1) % failedLimit
++	l.total++
++	l.list = append(l.list, failedEntry{time.Now(), fc})
++	l.trimLocked()
 +}
 +
-+func (l *failedLog) snapshot() *FailedSnapshot {
++// trimLocked drops what is over the bounds. The dropped entries are cleared:
++// the slice behind the list may live longer than they should.
++func (l *failedLog) trimLocked() {
++	drop := len(l.list) - l.size
++	if drop < 0 {
++		drop = 0
++	}
++	for drop < len(l.list) && time.Since(l.list[drop].added) >= l.maxAge {
++		drop++
++	}
++	for i := 0; i < drop; i++ {
++		l.list[i] = failedEntry{}
++	}
++	l.list = l.list[drop:]
++}
++
++// snapshot returns the newest limit entries, all of them with limit 0.
++func (l *failedLog) snapshot(limit int) *FailedSnapshot {
 +	l.mu.Lock()
 +	defer l.mu.Unlock()
-+	out := make([]*FailedConnection, 0, len(l.ring))
-+	out = append(out, l.ring[l.head:]...)
-+	out = append(out, l.ring[:l.head]...)
++	l.trimLocked()
++	list := l.list
++	if limit > 0 && limit < len(list) {
++		list = list[len(list)-limit:]
++	}
++	out := make([]*FailedConnection, len(list))
++	for i := range list {
++		out[i] = list[i].fc
++	}
 +	return &FailedSnapshot{FailedTotal: l.total, Connections: out}
 +}
 +
@@ -305,7 +563,7 @@ index 00000000..aedf8767
 +func (l *failedLog) clear(total bool) {
 +	l.mu.Lock()
 +	defer l.mu.Unlock()
-+	l.head, l.ring = 0, nil // the entries are freed, not kept behind the slice
++	l.list = nil // the entries are freed, not kept behind the slice
 +	if total {
 +		l.total = 0
 +	}
@@ -315,7 +573,7 @@ index 00000000..aedf8767
 +// inbound user (a credential for some inbounds) and the raw addresses; the
 +// error is stripped of URL credentials and bounded.
 +func (m *Manager) RecordFailed(metadata *C.Metadata, start time.Time, chain, providerChain C.Chain, rule C.Rule, err error) {
-+	if metadata == nil || err == nil {
++	if metadata == nil || err == nil || !m.failed.enabled() {
 +		return
 +	}
 +	info := metadata.Clone()
@@ -337,7 +595,13 @@ index 00000000..aedf8767
 +	m.failed.add(fc)
 +}
 +
-+func (m *Manager) FailedSnapshot() *FailedSnapshot { return m.failed.snapshot() }
++// SetFailedHistory applies `failed-connections`; size 0 turns it off.
++func (m *Manager) SetFailedHistory(size int, maxAge time.Duration) { m.failed.configure(size, maxAge) }
++
++func (m *Manager) FailedHistoryEnabled() bool { return m.failed.enabled() }
++
++// FailedSnapshot returns the newest limit failures, all of them with limit 0.
++func (m *Manager) FailedSnapshot(limit int) *FailedSnapshot { return m.failed.snapshot(limit) }
 +
 +// ClearFailed drops the stored failures; the total keeps counting.
 +func (m *Manager) ClearFailed() { m.failed.clear(false) }
@@ -372,10 +636,10 @@ index 00000000..aedf8767
 +}
 diff --git a/tunnel/statistic/failed_test.go b/tunnel/statistic/failed_test.go
 new file mode 100644
-index 00000000..db9d4895
+index 00000000..0b07093f
 --- /dev/null
 +++ b/tunnel/statistic/failed_test.go
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,159 @@
 +package statistic
 +
 +import (
@@ -399,18 +663,26 @@ index 00000000..db9d4895
 +	}
 +}
 +
++const testFailedSize = 64
++
++func newFailedManager() *Manager {
++	m := &Manager{}
++	m.SetFailedHistory(testFailedSize, time.Hour)
++	return m
++}
++
 +func record(m *Manager, port int, err error) {
 +	m.RecordFailed(failedMetadata(port), time.Now().Add(-150*time.Millisecond), C.Chain{"node", "AUTO"}, C.Chain{"", ""}, nil, err)
 +}
 +
 +func TestFailedHistoryIsBounded(t *testing.T) {
-+	m := &Manager{}
++	m := newFailedManager()
 +	const extra = 40
-+	for i := 0; i < failedLimit+extra; i++ {
++	for i := 0; i < testFailedSize+extra; i++ {
 +		record(m, i, errors.New("i/o timeout"))
 +	}
-+	got := m.FailedSnapshot()
-+	if got.FailedTotal != failedLimit+extra || len(got.Connections) != failedLimit {
++	got := m.FailedSnapshot(0)
++	if got.FailedTotal != testFailedSize+extra || len(got.Connections) != testFailedSize {
 +		t.Fatalf("total %d, kept %d", got.FailedTotal, len(got.Connections))
 +	}
 +	for i, fc := range got.Connections {
@@ -422,24 +694,24 @@ index 00000000..db9d4895
 +		t.Errorf("duration %d ms", d)
 +	}
 +	m.ClearFailed()
-+	if got = m.FailedSnapshot(); len(got.Connections) != 0 || got.FailedTotal != failedLimit+extra {
++	if got = m.FailedSnapshot(0); len(got.Connections) != 0 || got.FailedTotal != testFailedSize+extra {
 +		t.Errorf("after clear: %d entries, total %d", len(got.Connections), got.FailedTotal)
 +	}
 +	record(m, 7, errors.New("refused"))
-+	if got = m.FailedSnapshot(); len(got.Connections) != 1 || got.Connections[0].Metadata.SrcPort != 7 {
++	if got = m.FailedSnapshot(0); len(got.Connections) != 1 || got.Connections[0].Metadata.SrcPort != 7 {
 +		t.Errorf("recording after clear: %+v", got)
 +	}
 +}
 +
 +func TestFailedKeepsNoCredentials(t *testing.T) {
-+	m := &Manager{}
++	m := newFailedManager()
 +	metadata := failedMetadata(1)
 +	m.RecordFailed(metadata, time.Now(), nil, nil, nil, errors.New(
 +		`Get "https://user:hunter2@sub.example.com/s/abcdef?token=tkn123": Authorization: Bearer brr456, password=pw789 for 11111111-2222-3333-4444-555555555555`))
 +	if metadata.InUser == "" {
 +		t.Error("the live metadata was modified")
 +	}
-+	out, err := json.Marshal(m.FailedSnapshot())
++	out, err := json.Marshal(m.FailedSnapshot(0))
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -454,22 +726,22 @@ index 00000000..db9d4895
 +}
 +
 +func TestFailedErrorIsBounded(t *testing.T) {
-+	m := &Manager{}
++	m := newFailedManager()
 +	m.RecordFailed(failedMetadata(1), time.Now(), nil, nil, nil, errors.New(strings.Repeat("ошибка ", 1000)))
-+	got := m.FailedSnapshot().Connections[0].Error
++	got := m.FailedSnapshot(0).Connections[0].Error
 +	if len(got) > failedErrorLimit+3 || strings.ContainsRune(got, '\uFFFD') {
 +		t.Errorf("%d bytes: %q", len(got), got)
 +	}
 +	// ordinary dial errors survive as they are
 +	const dial = "dial tcp 203.0.113.7:443: i/o timeout"
 +	record(m, 2, errors.New(dial))
-+	if got := m.FailedSnapshot().Connections[1].Error; got != dial {
++	if got := m.FailedSnapshot(0).Connections[1].Error; got != dial {
 +		t.Errorf("error changed to %q", got)
 +	}
 +}
 +
 +func TestFailedConcurrent(t *testing.T) {
-+	m := &Manager{}
++	m := newFailedManager()
 +	var wg sync.WaitGroup
 +	const writers, each = 8, 200
 +	for w := 0; w < writers; w++ {
@@ -483,7 +755,7 @@ index 00000000..db9d4895
 +		go func() {
 +			defer wg.Done()
 +			for i := 0; i < 20; i++ {
-+				if _, err := json.Marshal(m.FailedSnapshot()); err != nil {
++				if _, err := json.Marshal(m.FailedSnapshot(0)); err != nil {
 +					t.Error(err)
 +				}
 +				m.ClearFailed()
@@ -491,8 +763,40 @@ index 00000000..db9d4895
 +		}()
 +	}
 +	wg.Wait()
-+	if got := m.FailedSnapshot(); got.FailedTotal != writers*each || len(got.Connections) > failedLimit {
++	if got := m.FailedSnapshot(0); got.FailedTotal != writers*each || len(got.Connections) > testFailedSize {
 +		t.Errorf("total %d, kept %d", got.FailedTotal, len(got.Connections))
++	}
++}
++
++func TestFailedHistoryFollowsItsSection(t *testing.T) {
++	m := &Manager{}
++	record(m, 1, errors.New("refused"))
++	if got := m.FailedSnapshot(0); m.FailedHistoryEnabled() || got.FailedTotal != 0 || len(got.Connections) != 0 {
++		t.Fatalf("recorded while off: %+v", got)
++	}
++	m.SetFailedHistory(10, time.Hour)
++	for i := 0; i < 6; i++ {
++		record(m, i, errors.New("refused"))
++	}
++	if got := m.FailedSnapshot(2).Connections; len(got) != 2 || got[1].Metadata.SrcPort != 5 {
++		t.Fatalf("limit 2 returned %d", len(got))
++	}
++	m.SetFailedHistory(10, time.Hour) // a reload of the same config keeps them
++	if n := len(m.FailedSnapshot(0).Connections); n != 6 {
++		t.Fatalf("%d entries after a reload", n)
++	}
++	m.SetFailedHistory(4, time.Hour)
++	if got := m.FailedSnapshot(0).Connections; len(got) != 4 || got[0].Metadata.SrcPort != 2 {
++		t.Fatalf("%d entries with size 4", len(got))
++	}
++	m.SetFailedHistory(4, time.Millisecond)
++	time.Sleep(5 * time.Millisecond)
++	if got := m.FailedSnapshot(0); len(got.Connections) != 0 || got.FailedTotal != 6 {
++		t.Fatalf("after max-age: %d entries, total %d", len(got.Connections), got.FailedTotal)
++	}
++	m.SetFailedHistory(0, 0)
++	if got := m.FailedSnapshot(0); m.FailedHistoryEnabled() || got.FailedTotal != 0 {
++		t.Fatal("still on")
 +	}
 +}
 diff --git a/tunnel/statistic/manager.go b/tunnel/statistic/manager.go

@@ -45,11 +45,11 @@ func TestFingerprintHeaderNeedsThePatchedCore(t *testing.T) {
 
 func TestFetchFingerprintStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/fingerprints" {
+		if r.URL.Path != "/configs/client-fingerprints" {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"policy":"modern","fingerprints":{"chrome":{"client":"Chrome","version":"155","mlkem":true},"unlisted":{"client":"X"},"auto":{"client":"Chrome","version":"155","mlkem":true}}}`))
+		_, _ = w.Write([]byte(`{"policy":"modern","fingerprints":[{"name":"360","client":"360"},{"name":"auto","client":"Chrome","version":"155","tls":true,"reality":true,"mlkem":true},{"name":"chrome","client":"Chrome","version":"155","mlkem":true}]}`))
 	}))
 	defer srv.Close()
 	var out FingerprintStatus

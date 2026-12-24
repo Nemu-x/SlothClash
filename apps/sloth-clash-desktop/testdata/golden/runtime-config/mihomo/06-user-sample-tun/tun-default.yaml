@@ -66,6 +66,10 @@ geox-url:
     geosite: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
 reality-mlkem: auto
 client-fingerprint-policy: modern
+failed-connections:
+    enable: true
+    max-age: 3600
+    size: 256
 proxies:
     - client-fingerprint: chrome
       name: Region A [vless - xhttp reality]

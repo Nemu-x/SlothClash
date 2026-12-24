@@ -25,7 +25,7 @@ is checked against a real browser. The app does not present an old profile as a 
 ## What is really sent
 
 The setting's card lists what the running core answers for `auto`, `chrome` and `firefox`. The core's
-API has the whole list: `GET /fingerprints`. It contains browser names and versions, nothing from the
+API has the whole list: `GET /configs/client-fingerprints`. It contains browser names and versions, nothing from the
 profile.
 
 ## Request header for subscription providers

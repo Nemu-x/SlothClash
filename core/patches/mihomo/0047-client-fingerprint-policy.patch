@@ -14,8 +14,10 @@ proxy without client-fingerprint gets none: plain TLS keeps Go's hello, REALITY
 its chrome (0041), which follows the policy like a written "chrome". The
 hybrid profile of 0031 is resolved at the handshake for the same reason.
 
-GET /fingerprints reports the policy and what every name resolves to. It holds
-browser names only, nothing of the config.
+GET /configs/client-fingerprints reports the policy and what every name
+resolves to. It holds browser names only, nothing of the config. The key, the
+path and the shape of the answer are those of getmikan/Citrus; client, version
+and mlkem are added to each entry.
 
 The idea of a client-side policy is ClashFest's (59890f11); the code is new.
 
@@ -37,10 +39,10 @@ index ce9f7114..ba055c62 100644
  
 diff --git a/component/tls/fingerprint_policy.go b/component/tls/fingerprint_policy.go
 new file mode 100644
-index 00000000..5b186a71
+index 00000000..b7d7f5b5
 --- /dev/null
 +++ b/component/tls/fingerprint_policy.go
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,123 @@
 +package tls
 +
 +// SlothClash core patch 0047: what the generic client-fingerprint names mean.
@@ -64,6 +66,7 @@ index 00000000..5b186a71
 +
 +import (
 +	"fmt"
++	"sort"
 +	"strings"
 +	"sync/atomic"
 +
@@ -133,34 +136,42 @@ index 00000000..5b186a71
 +	return UClientHelloID{}, false
 +}
 +
-+// EffectiveFingerprint describes what a client-fingerprint name sends now.
++// EffectiveFingerprint describes what a client-fingerprint name sends now. Name,
++// TLS and REALITY are the fields of Citrus' GET /configs/client-fingerprints:
++// the hello of plain TLS and the one of a REALITY proxy, such as "Chrome-155".
++// They are the same here, REALITY never swaps the browser of a name.
 +type EffectiveFingerprint struct {
++	Name    string `json:"name"`
++	TLS     string `json:"tls"`
++	REALITY string `json:"reality"`
 +	Client  string `json:"client"`
 +	Version string `json:"version"`
 +	MLKEM   bool   `json:"mlkem"` // the hello has an X25519MLKEM768 key share
 +}
 +
 +// EffectiveFingerprints resolves every known name under the current policy,
-+// for diagnostics. It holds names of browsers only, nothing from the config.
-+func EffectiveFingerprints() map[string]EffectiveFingerprint {
-+	out := make(map[string]EffectiveFingerprint, len(fingerprints)+1)
++// sorted, for diagnostics. It holds names of browsers only, nothing from the
++// config.
++func EffectiveFingerprints() []EffectiveFingerprint {
++	out := make([]EffectiveFingerprint, 0, len(fingerprints)+1)
 +	describe := func(name string) {
 +		if id, ok := GetFingerprint(name); ok {
-+			out[name] = EffectiveFingerprint{Client: id.Client, Version: id.Version, MLKEM: FingerprintSupportsX25519MLKEM768(id)}
++			out = append(out, EffectiveFingerprint{Name: name, TLS: id.Str(), REALITY: id.Str(), Client: id.Client, Version: id.Version, MLKEM: FingerprintSupportsX25519MLKEM768(id)})
 +		}
 +	}
 +	describe(AutoFingerprint)
 +	for name := range fingerprints {
 +		describe(name)
 +	}
++	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 +	return out
 +}
 diff --git a/component/tls/fingerprint_policy_test.go b/component/tls/fingerprint_policy_test.go
 new file mode 100644
-index 00000000..0a0e3e1b
+index 00000000..8140a32c
 --- /dev/null
 +++ b/component/tls/fingerprint_policy_test.go
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,210 @@
 +package tls
 +
 +import (
@@ -352,12 +363,19 @@ index 00000000..0a0e3e1b
 +
 +func TestEffectiveFingerprints(t *testing.T) {
 +	withFingerprintPolicy(t, FingerprintModern)
-+	names := EffectiveFingerprints()
++	names := map[string]EffectiveFingerprint{}
++	last := ""
++	for _, entry := range EffectiveFingerprints() {
++		if entry.Name <= last {
++			t.Errorf("%s after %s: not sorted", entry.Name, last)
++		}
++		last, names[entry.Name] = entry.Name, entry
++	}
 +	for name, want := range map[string]EffectiveFingerprint{
-+		"auto":      {"Chrome", "155", true},
-+		"chrome133": {"Chrome", "133", true},
-+		"firefox":   {"Firefox", "160", true},
-+		"edge":      {"Edge", "85", false},
++		"auto":      {"auto", "Chrome-155", "Chrome-155", "Chrome", "155", true},
++		"chrome133": {"chrome133", "Chrome-133", "Chrome-133", "Chrome", "133", true},
++		"firefox":   {"firefox", "Firefox-160", "Firefox-160", "Firefox", "160", true},
++		"edge":      {"edge", "Edge-85", "Edge-85", "Edge", "85", false},
 +	} {
 +		if names[name] != want {
 +			t.Errorf("%s: %+v, want %+v", name, names[name], want)
@@ -501,17 +519,30 @@ index 716b818b..2d3d205d 100644
  }
  
  func updateExperimental(c *config.Experimental) {
+diff --git a/hub/route/configs.go b/hub/route/configs.go
+index 75c27563..2b8de7ce 100644
+--- a/hub/route/configs.go
++++ b/hub/route/configs.go
+@@ -25,6 +25,7 @@ import (
+ func configRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/", getConfigs)
++	r.Get("/client-fingerprints", getClientFingerprints) // SlothClash core patch 0047
+ 	if !embedMode { // disallow update/patch configs in embed mode
+ 		r.Put("/", updateConfigs)
+ 		r.Post("/geo", updateGeoDatabases)
 diff --git a/hub/route/fingerprints.go b/hub/route/fingerprints.go
 new file mode 100644
-index 00000000..4a831019
+index 00000000..ea1afd57
 --- /dev/null
 +++ b/hub/route/fingerprints.go
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +package route
 +
-+// SlothClash core patch 0047: GET /fingerprints, what each client-fingerprint
-+// name sends under the current client-fingerprint-policy. Browser names and
-+// versions only, nothing from the proxies.
++// SlothClash core patch 0047: GET /configs/client-fingerprints, what each
++// client-fingerprint name sends under the current client-fingerprint-policy.
++// Browser names and versions only, nothing from the proxies. The path and the
++// shape are Citrus'.
 +
 +import (
 +	tlsC "github.com/metacubex/mihomo/component/tls"
@@ -520,24 +551,61 @@ index 00000000..4a831019
 +	"github.com/metacubex/http"
 +)
 +
-+func getFingerprints(w http.ResponseWriter, r *http.Request) {
++func getClientFingerprints(w http.ResponseWriter, r *http.Request) {
 +	render.JSON(w, r, render.M{
-+		"policy": tlsC.GetFingerprintPolicy().String(),
-+		"names":  tlsC.EffectiveFingerprints(),
++		"policy":       tlsC.GetFingerprintPolicy().String(),
++		"fingerprints": tlsC.EffectiveFingerprints(),
 +	})
 +}
-diff --git a/hub/route/server.go b/hub/route/server.go
-index 6d37d480..80d0690c 100644
---- a/hub/route/server.go
-+++ b/hub/route/server.go
-@@ -133,6 +133,7 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
- 		r.Mount("/providers/proxies", proxyProviderRouter())
- 		r.Mount("/providers/rules", ruleProviderRouter())
- 		r.Mount("/cache", cacheRouter())
-+		r.Get("/fingerprints", getFingerprints) // SlothClash core patch 0047
- 		r.Mount("/dns", dnsRouter())
- 		r.Mount("/storage", storageRouter())
- 		if !embedMode { // disallow restart in embed mode
+diff --git a/hub/route/fingerprints_test.go b/hub/route/fingerprints_test.go
+new file mode 100644
+index 00000000..79473170
+--- /dev/null
++++ b/hub/route/fingerprints_test.go
+@@ -0,0 +1,43 @@
++package route
++
++import (
++	"encoding/json"
++	"testing"
++
++	tlsC "github.com/metacubex/mihomo/component/tls"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++)
++
++// SlothClash core patch 0047: the answer clients read, field by field.
++func TestClientFingerprintsRoute(t *testing.T) {
++	old := tlsC.GetFingerprintPolicy()
++	tlsC.SetFingerprintPolicy(tlsC.FingerprintModern)
++	defer tlsC.SetFingerprintPolicy(old)
++	w := httptest.NewRecorder()
++	configRouter().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/client-fingerprints", nil))
++	var out struct {
++		Policy       string `json:"policy"`
++		Fingerprints []struct {
++			Name    string `json:"name"`
++			TLS     string `json:"tls"`
++			REALITY string `json:"reality"`
++			Client  string `json:"client"`
++			Version string `json:"version"`
++			MLKEM   bool   `json:"mlkem"`
++		} `json:"fingerprints"`
++	}
++	if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil || out.Policy != "modern" {
++		t.Fatalf("%d %v: %s", w.Code, err, w.Body)
++	}
++	for _, f := range out.Fingerprints {
++		if f.Name == "firefox" {
++			if f.TLS != "Firefox-160" || f.REALITY != "Firefox-160" || f.Client != "Firefox" || f.Version != "160" || !f.MLKEM {
++				t.Fatalf("firefox: %+v", f)
++			}
++			return
++		}
++	}
++	t.Fatal("firefox is not listed")
++}
 diff --git a/transport/restls/restls.go b/transport/restls/restls.go
 index ce2c809d..46031b28 100644
 --- a/transport/restls/restls.go

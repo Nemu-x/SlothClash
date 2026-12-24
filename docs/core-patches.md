@@ -1155,9 +1155,10 @@ TLS keeps Go's hello and REALITY its `chrome` (0041), which follows the policy. 
 (`mlkem-client-fingerprint`, 0031) is resolved at the handshake, and the adaptive key share of 0002
 works on the modern hellos as on the old ones. Authentication is untouched.
 
-`GET /fingerprints` answers `{"policy":"modern","fingerprints":{"chrome":{"client":"Chrome",
-"version":"155","mlkem":true},…}}`: browser names only, nothing of the config. The feature token is
-`fingerprint-policy`; the app sets the key from Settings (see docs/fingerprints.md).
+`GET /configs/client-fingerprints` answers `{"policy":"modern","fingerprints":[{"name":"chrome",
+"tls":"Chrome-155","reality":"Chrome-155","client":"Chrome","version":"155","mlkem":true},…]}`: browser names only,
+nothing of the config. Key, path and shape are those of Citrus, which has no `client`, `version` and
+`mlkem`. The feature token is `fingerprint-policy`; the app sets the key from Settings (see docs/fingerprints.md).
 
 The idea of a client-side policy is ClashFest's (`59890f11`); the code is new. Tests:
 `component/tls` (only generic names move, the JA4 of the modern hellos equals the browser captures),
@@ -1170,17 +1171,24 @@ mihomo: none claimed. Delete when mihomo's own generic names are current.
 A connection whose outbound could not be dialled never enters `/connections`. The tunnel records it
 once its retries are over, for TCP and UDP; a `REJECT` rule is not a failure.
 
-```text
-GET    /connections/failed    {"failedTotal":3,"connections":[{"id":…,"metadata":…,"chains":[…],"rule":…,"error":…}]}
-DELETE /connections/failed    204, clears the records and the counter
+```yaml
+failed-connections: { enable: true, size: 200, max-age: 600 }   # off by default; size 1-1000, max-age 1-86400 s
 ```
 
-`/connections` gains `failedTotal`. The history is a ring of 256 records in memory only. An error is
+```text
+GET    /connections/failed    ?limit=N keeps the newest; 404 while off
+                              {"failedTotal":3,"connections":[{"id":…,"metadata":…,"chains":[…],"rule":…,"error":…}]}
+DELETE /connections/failed    204, clears the records; failedTotal keeps counting
+```
+
+`/connections` gains `failedTotal`. The history is in memory only; the app turns it on in the config
+it generates (256 entries, an hour). An error is
 cut to 512 bytes and redacted like the warnings of 0035, the inbound user name is dropped. The
 feature token is `failed-connections`.
 
-The endpoint follows Rerowros/veles (`02c91175`); the rest of its API is not taken. Tests:
-`tunnel/statistic`, `tunnel`, `hub/route`. mihomo: none claimed.
+The endpoint follows Rerowros/veles (`02c91175`), the key and its bounds getmikan/Citrus#244. An
+entry here also has the source address and the process. Tests: `tunnel/statistic`, `tunnel`,
+`hub/route`, `config`. mihomo: none claimed.
 
 ### 0049 Health checks that read a body
 
@@ -1238,15 +1246,13 @@ Tests: `component/geodata`. mihomo: none claimed.
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,
-0030, 0031-0039, 0041 and 0043 take parts of it. The rest is not taken:
+0030, 0031-0039, 0041, 0043, 0048 and 0049 take parts of it. The rest is not taken:
 
 - **Already here:** client version 26.11.9 (0001/0029), XHTTP packet-up uploads in flight
   (P5/P8, 0037), per-proxy client version (0005), Chrome 155
   (0029), the ML-KEM memo with the silent probe (0002/0030), XDrive (0004), the v1.19.34 base and
   graceful proxy keys (0043).
-- **Not yet, needs app work:** the log of failed dials (`GET`/`DELETE /connections/failed`,
-  `failedTotal` in `GET /connections`, `dial.error` on `/events`). It is useful only with a screen
-  that shows it; take it together with that screen.
+- **Not taken from the log of failed dials (0048):** `dial.error` on `/events`; the app reads the list.
 - **Changes stock behaviour:**
   - `chrome` meaning Chrome 155;
   - the automatic swap to chrome for a parrot without the hybrid share;
@@ -1343,7 +1349,8 @@ New client surface between `62d1f567` and beta.3, case by case:
 - **accept**: TUN `dns-mode` (`citrus-tun-dns-mode`; a mihomo v1.19.33 key Citrus took over, the
   pipeline keeps it), the names `chrome155`, `chrome133` and `hellochrome_155` in
   `citrus-xray-fingerprints` (0029). Citrus' `chrome` became Chrome 155; ours stays Chrome 133 as in
-  stock mihomo (0029 explains why). The REALITY client-version and fingerprint comments of the
+  stock mihomo (0029 explains why) unless `client-fingerprint-policy` is `modern` (0047), which the
+  app sets by default. The REALITY client-version and fingerprint comments of the
   examples follow Citrus (26.11.9, Chrome 155).
 - **accept** (since the core is mihomo v1.19.34): Snell v6 (`citrus-snell-v6`), `version: 6` and
   its `mode`, the same code as Citrus `transport/snell`. The example's `psk: yourpsk` is replaced by a

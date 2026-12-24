@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.36 + 49 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 50 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -1223,6 +1223,17 @@ query. Not to be confused with a `fallback` group or a health check `url`. The f
 Ported from Prizrak-Core `63de05b7` and `e10c5622` (legiz-ru); the limits and the empty body are
 this series'. Tests: `component/resource`, `adapter/provider`, `rules/provider`. mihomo: none
 claimed.
+
+### 0051 Geo databases are replaced whole
+
+mihomo writes a downloaded database over the file whatever the server answered, and removes an
+invalid one before its replacement arrived. Every download, at start and in "update geo", now goes to
+a temporary file that replaces the old one only after the status, the `geox-sha256` pin (0027) and
+the content are checked: an MMDB must open, a `.dat` must consist of whole entries to its last byte.
+On any failure the old file stays. A missing database that cannot be downloaded is still a config
+error, so geo rules are never skipped silently.
+
+Tests: `component/geodata`. mihomo: none claimed.
 
 ### What else Rerowros/veles changes
 

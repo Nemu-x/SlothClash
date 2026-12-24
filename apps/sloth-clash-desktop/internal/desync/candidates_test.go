@@ -3,8 +3,8 @@ package desync_test
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"

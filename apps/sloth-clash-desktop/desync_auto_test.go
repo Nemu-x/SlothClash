@@ -31,6 +31,7 @@ func TestDesyncTCPNeedsAllTargetsAndTwoRounds(t *testing.T) {
 		t.Fatalf("selection: %s %v %v", winner.ID, err, calls)
 	}
 }
+
 // What the core answers when a fake got no transmit slot: the library's text,
 // with a deadline in it that must not read as a timeout of the site.
 var errDesyncBusyProbe = fmt.Errorf(`core probe: HTTP 503: Get "https://www.youtube.com/": %w: no TransmitFile slot within 3s: i/o timeout`, dlib.ErrFakeBusy)

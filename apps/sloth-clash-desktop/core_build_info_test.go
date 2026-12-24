@@ -99,6 +99,7 @@ func TestManifestFeatureTokens(t *testing.T) {
 		"failed-connections": "0048-failed-connections.patch",
 		"transfer-check":     "0049-transfer-health-check.patch",
 		"provider-fallback":  "0050-provider-fallback-urls.patch",
+		"transfer-hello":     "0055-transfer-browser-hello.patch",
 	}
 	for f, file := range want {
 		if byFeature[f] != file {

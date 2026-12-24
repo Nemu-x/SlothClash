@@ -1291,6 +1291,23 @@ A position that can cut no ClientHello, such as `split: "-1"`, still loads and i
 Ported from getmikan/Citrus#248 (`886b6c7b`). Tests: `adapter/outbound`, `hub/route` and the
 library's own suite. mihomo: none claimed.
 
+### 0055 The transfer test sends a browser's ClientHello
+
+`GET /proxies/{name}/transfer` ([Transfer test](#transfer-test)) sent the ClientHello of Go's TLS
+stack, which has the server name near its start. Chrome shuffles its extensions, so its server name
+is often in the second TCP segment, where a filter that reassembles the stream still finds it. A
+desync strategy chosen with Go's ClientHello could open a page now and then and play no video. Three
+additions, all optional:
+
+- `fingerprint=chrome155`: the ClientHello that `client-fingerprint` of that name sends, shuffled
+  anew for each test. The certificate is verified as before, `h2` and `http/1.1` are offered as before.
+- `capture=N` (up to 1024): the first N bytes of the body, as `body`.
+- a failed test answers `connected`: whether the outbound had a connection, which tells an address
+  that does not answer from a connection that broke later.
+
+Without the parameters, and in the health checks of 0049, nothing else changes. The feature token is
+`transfer-hello`. Tests: `hub/route`. mihomo: none claimed; remove together with 0025.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

@@ -111,6 +111,12 @@ core and the stock core of the same tag, on every core PR and on every release.
 `TestXHTTPPacketUp` in the same lab sends 16 MiB through VLESS-REALITY-XHTTP packet-up to Xray
 24.12.31, 25.7.25, 26.11.9 and 26.11.9 with `scMaxBufferedPosts: 7`, to a hash endpoint on the host
 (`host.docker.internal`), checks the hash and logs the speed of each core (0037).
+The matrix also runs under `client-fingerprint-policy: modern` (0047) with `reality-mlkem` auto, off
+and on: generic names, versioned names and no fingerprint, one server per generation and every
+current release; the core's debug log has to show Chrome 155 and Firefox 160 for the generic names
+only then. `TestFingerprintTransports` covers what the matrix leaves out, under both policies:
+REALITY over gRPC and XHTTP, VLESS without TLS and VLESS over ordinary TLS, on Xray 24.12.31,
+26.4.13 and 26.11.9.
 
 ```bash
 cd tests/reality-lab

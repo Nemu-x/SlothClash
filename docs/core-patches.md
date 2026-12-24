@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.36 + 47 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 48 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -1181,6 +1181,26 @@ feature token is `failed-connections`.
 
 The endpoint follows Rerowros/veles (`02c91175`); the rest of its API is not taken. Tests:
 `tunnel/statistic`, `tunnel`, `hub/route`. mihomo: none claimed.
+
+### 0049 Health checks that read a body
+
+A delay test passes on the response headers, so a node that answers `generate_204` and then freezes
+every download stays alive in `url-test` and `fallback`. The `health-check` of a proxy provider and
+the three testing groups take two more keys:
+
+```yaml
+proxy-groups:
+  - { name: Auto, type: url-test, use: [sub], url: https://example.com/64k, interval: 300, min-bytes: 65536, stall: 3000 }
+```
+
+`min-bytes` (at most 1 MiB) turns the check into the transfer test of 0025, `stall` is the longest
+pause between reads in ms (default 3000). The engine moved from `hub/route` to `adapter.Transfer`,
+one for both. Without `min-bytes` a health check is mihomo's. A transfer costs traffic, so at most 8
+run at a time in the whole core, a proxy is not checked again within 30 s, and the check's timeout
+covers the transfer; a cancelled check records nothing. The feature token is `transfer-check`.
+
+The option comes from Rerowros/veles (`02c91175`), the engine is this series' own. Tests:
+`adapter/outboundgroup`, `hub/route`. mihomo: none claimed.
 
 ### What else Rerowros/veles changes
 

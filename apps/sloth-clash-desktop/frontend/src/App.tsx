@@ -1293,6 +1293,7 @@ function App() {
                 view={connectionsView}
                 onCloseAll={() => run(connectionsView.closeAll)}
                 onClose={(ids) => run(() => connectionsView.closeByIds(ids))}
+                onClearFailed={() => run(connectionsView.clearFailed)}
               />
             </Suspense>
           ) : null}

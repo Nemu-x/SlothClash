@@ -656,7 +656,13 @@
       "rule": "Rule",
       "traffic": "Traffic",
       "node": "Node",
-      "direct": "Direct"
+      "direct": "Direct",
+      "active": "Active",
+      "failed": "Failed ({{total}})",
+      "failedEmpty": "No failed connections.",
+      "clearFailed": "Clear list",
+      "time": "Time",
+      "reason": "Reason"
     },
     "logs": {
       "title": "Logs",

@@ -18,6 +18,7 @@ function ConnectionsScreen() {
       view={view}
       onCloseAll={() => void view.closeAll()}
       onClose={(ids) => void view.closeByIds(ids)}
+      onClearFailed={() => void view.clearFailed()}
     />
   )
 }
@@ -161,5 +162,63 @@ describe('ConnectionsPage with a large connection list', () => {
     const sent = close.mock.calls[0]?.[0] as string[]
     expect(sent).toHaveLength(2)
     expect(sent.map((id) => id.slice(0, 8))).toEqual(shownIds)
+  })
+})
+
+describe('ConnectionsPage: failed connections', () => {
+  const failed = (host: string, error: string) => ({
+    id: host,
+    start: '2026-12-24T10:00:00Z',
+    metadata: { host, destinationPort: '443', network: 'tcp' },
+    chains: ['node-1', 'Group'],
+    rule: 'MATCH',
+    error,
+  })
+
+  it('has no tab when the core keeps no list', async () => {
+    wailsApp.stub('FetchConnectionsOverview', () => connectionsOverview(1))
+    wailsApp.stub('FetchFailedConnections', () => ({
+      supported: false,
+      total: 0,
+      connections: [],
+    }))
+    const { container } = renderWithProviders(<ConnectionsScreen />)
+    await waitFor(() => expect(rowCount(container)).toBe(1))
+    expect(screen.queryByRole('tab')).toBeNull()
+  })
+
+  it('shows when, where, through what and why, and clears', async () => {
+    let rows = [
+      failed('a.example', 'dial timeout'),
+      failed('b.example', 'connection refused'),
+    ]
+    wailsApp.stub('FetchConnectionsOverview', () => connectionsOverview(1))
+    wailsApp.stub('FetchFailedConnections', () => ({
+      supported: true,
+      total: rows.length,
+      connections: rows,
+    }))
+    const clear = wailsApp.stub('ClearFailedConnections', () => {
+      rows = []
+    })
+    const { container } = renderWithProviders(<ConnectionsScreen />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Failed (2)' }))
+    await waitFor(() => expect(rowCount(container)).toBe(2))
+    expect(cellTexts(bodyRows(container)[0]).slice(1)).toEqual([
+      'a.example:443 (tcp)',
+      '—',
+      'MATCH',
+      'node-1',
+      'dial timeout',
+    ])
+    fireEvent.change(
+      screen.getByPlaceholderText('Search host / process / rule'),
+      { target: { value: 'refused' } },
+    )
+    await waitFor(() => expect(rowCount(container)).toBe(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear list' }))
+    await screen.findByText('No failed connections.')
+    expect(clear).toHaveBeenCalledTimes(1)
   })
 })

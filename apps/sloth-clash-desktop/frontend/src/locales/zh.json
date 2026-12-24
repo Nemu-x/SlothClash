@@ -655,7 +655,13 @@
       "rule": "规则",
       "traffic": "流量",
       "node": "节点",
-      "direct": "直连"
+      "direct": "直连",
+      "active": "活动",
+      "failed": "失败 ({{total}})",
+      "failedEmpty": "没有失败的连接。",
+      "clearFailed": "清空列表",
+      "time": "时间",
+      "reason": "原因"
     },
     "logs": {
       "title": "日志",

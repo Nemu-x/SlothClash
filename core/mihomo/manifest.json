@@ -212,7 +212,7 @@
     },
     {
       "file": "0050-provider-fallback-urls.patch",
-      "sha256": "3d0d98615c4d333cf20edada3a868e5087eadf8bb17dd03dd1c79f534d0e5307",
+      "sha256": "db4b14209559b417748fed2fec7ac316c4fbcf9b36d4dbc5742260150df41db3",
       "feature": "provider-fallback"
     },
     {
@@ -222,6 +222,10 @@
     {
       "file": "0052-desync-binding-peers.patch",
       "sha256": "1ee4352e09b4334d9406c2aa950aa1446573600212d80ee1d0a1c9d6b39b76c1"
+    },
+    {
+      "file": "0053-download-error-redaction.patch",
+      "sha256": "0112e50ec210b48fa69b560549bf0f6b574007f800cab7611330b20d4a7fa133"
     }
   ],
   "assets": {

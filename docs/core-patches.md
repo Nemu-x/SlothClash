@@ -1224,8 +1224,8 @@ the next address. `header`, `proxy` and `size-limit` apply to each of them (so a
 goes to every address), the ETag is kept per address, a 304 is an answer. When none answers, the
 provider keeps the data and the file it has and is read again on its normal schedule. At most 8
 addresses, `http`/`https` only; each has the usual timeout and all together get three of them,
-because providers are read while a config is applied. The provider API shows `lastUrl` without its
-query. Not to be confused with a `fallback` group or a health check `url`. The feature token is
+because providers are read while a config is applied. The provider API shows `lastUrl`, scheme
+and host only (0053). Not to be confused with a `fallback` group or a health check `url`. The feature token is
 `provider-fallback`.
 
 Ported from Prizrak-Core `63de05b7` and `e10c5622` (legiz-ru); the limits and the empty body are
@@ -1253,6 +1253,13 @@ goes through `hosts` and reaches a UDP peer like a live connection.
 
 Ported from getmikan/Citrus#239 (`2d33a5d1`); the `hosts` part follows `2a564b1b`. Tests:
 `adapter/outbound`, `hub/route`. mihomo: none claimed.
+
+### 0053 Download errors name the host only
+
+A subscription's token is in the path or the query of its URL, and a failed download put the whole
+URL into the log and the API's answer. `component/http` now reduces every URL in the error to scheme
+and host, for providers, geo databases and updates, after redirects too. Tests: `component/http`,
+`component/resource`. mihomo: none claimed.
 
 ### What else Rerowros/veles changes
 

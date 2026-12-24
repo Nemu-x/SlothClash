@@ -7,7 +7,7 @@ The addresses are tried in order after url when it does not answer: a request
 error, a status other than 2xx and 304, a body that breaks off or is empty.
 Header, proxy and size-limit apply to each, a 304 is an answer, the ETag is
 kept per address. When none answers the provider keeps the data and the file it
-has. The API shows lastUrl, without its query. This is not the fallback group
+has. The API shows lastUrl, without its query (0053: scheme and host only). This is not the fallback group
 and not a health check URL.
 
 Ported from Prizrak-Core 63de05b7 and e10c5622 (legiz-ru). Differences: at most

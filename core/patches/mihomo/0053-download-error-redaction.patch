@@ -1,0 +1,333 @@
+SlothClash core patch 0053: download errors name the host, not the address.
+
+A subscription's token is in the path or the query of its URL. A failed
+provider, geo or update download put the whole URL into the log and into the
+answer of the API, also after a redirect. component/http now reduces every URL
+in the error to scheme and host, and so does lastUrl of 0050. The cause stays
+readable and errors.Is/As keep working.
+
+Tests: component/http, component/resource (path, query, user info, redirect,
+timeout, bad scheme).
+
+diff --git a/adapter/provider/parser_fallback_test.go b/adapter/provider/parser_fallback_test.go
+index 856ac0c3..dc0a7c6f 100644
+--- a/adapter/provider/parser_fallback_test.go
++++ b/adapter/provider/parser_fallback_test.go
+@@ -68,7 +68,7 @@ func testParseProxyProviderFallbackURLs(t *testing.T, asString bool) {
+ 	assert.Equal(t, &SubscriptionInfo{Upload: 10, Download: 20, Total: 300}, p.(*ProxySetProvider).subscriptionInfo)
+ 	body, err := p.(*ProxySetProvider).MarshalJSON()
+ 	require.NoError(t, err)
+-	assert.Contains(t, string(body), `"lastUrl":"`+backup.URL+`/sub"`)
++	assert.Contains(t, string(body), `"lastUrl":"`+backup.URL+`"`)
+ 	assert.NotContains(t, string(body), "token")
+ }
+ 
+diff --git a/component/http/http.go b/component/http/http.go
+index af6ffeaa..7e304f4e 100644
+--- a/component/http/http.go
++++ b/component/http/http.go
+@@ -30,6 +30,11 @@ func SetUA(UA string) {
+ }
+ 
+ func HttpRequest(ctx context.Context, url, method string, header map[string][]string, body io.Reader, options ...Option) (*http.Response, error) {
++	resp, err := httpRequest(ctx, url, method, header, body, options...)
++	return resp, RedactURLs(err) // SlothClash core patch 0053: no path and query in the error
++}
++
++func httpRequest(ctx context.Context, url, method string, header map[string][]string, body io.Reader, options ...Option) (*http.Response, error) {
+ 	opt := option{}
+ 	for _, o := range options {
+ 		o(&opt)
+diff --git a/component/http/redact.go b/component/http/redact.go
+new file mode 100644
+index 00000000..30ed1d97
+--- /dev/null
++++ b/component/http/redact.go
+@@ -0,0 +1,65 @@
++package http
++
++// SlothClash core patch 0053: errors of a download name its scheme and host
++// only. A failed request quotes its whole address, or the one a redirect led
++// to, and that error ends up in the log, in API answers (PUT
++// /providers/proxies/{name}) and from there in the client. Subscription
++// tokens live in the user info, the query and as often in the path.
++//
++// The same rule as Citrus' component/resource/redact.go (getmikan/Citrus#242).
++
++import (
++	"errors"
++	URL "net/url"
++	"regexp"
++	"strings"
++)
++
++// Origin is the scheme and host of an address, for logs and the API.
++func Origin(raw string) string {
++	u, err := URL.Parse(raw)
++	if err != nil || u.Host == "" {
++		return "<invalid url>"
++	}
++	return strings.ToLower(u.Scheme + "://" + u.Host)
++}
++
++var urlInText = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"']*[^\s"';,]`)
++
++type redactedError struct {
++	text string
++	err  error
++}
++
++func (e *redactedError) Error() string { return e.text }
++func (e *redactedError) Unwrap() error { return e.err }
++
++// RedactURLs is err with every address in its text cut to its origin. The
++// causes stay reachable for errors.Is and errors.As.
++func RedactURLs(err error) error {
++	if err == nil {
++		return nil
++	}
++	text := err.Error()
++	redacted := text
++	var urlErr *URL.Error
++	if errors.As(err, &urlErr) {
++		// an address that does not parse may hold spaces and quotes: replace
++		// the part of the request error as a whole
++		clean := *urlErr
++		clean.URL = Origin(urlErr.URL)
++		if clean.Err != nil {
++			clean.Err = errors.New(redactText(clean.Err.Error()))
++		}
++		redacted = strings.Replace(redacted, urlErr.Error(), clean.Error(), 1)
++	}
++	redacted = redactText(redacted)
++	if redacted == text {
++		return err
++	}
++	return &redactedError{text: redacted, err: err}
++}
++
++func redactText(text string) string {
++	return urlInText.ReplaceAllStringFunc(text, Origin)
++}
+diff --git a/component/http/redact_test.go b/component/http/redact_test.go
+new file mode 100644
+index 00000000..53cb916c
+--- /dev/null
++++ b/component/http/redact_test.go
+@@ -0,0 +1,78 @@
++package http
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	URL "net/url"
++	"strings"
++	"testing"
++)
++
++// SlothClash core patch 0053
++func TestRedactURLs(t *testing.T) {
++	for in, want := range map[string]string{
++		`Get "https://a.example/s/tok?x=1": EOF`:   `Get "https://a.example": EOF`,
++		`Get "https://u:p@A.example:8443": EOF`:    `Get "https://a.example:8443": EOF`,
++		`no answer: http://a.example/s; ws://b/?t`: `no answer: http://a.example; ws://b`,
++		`502 Bad Gateway`:                          `502 Bad Gateway`,
++	} {
++		if got := RedactURLs(errors.New(in)).Error(); got != want {
++			t.Errorf("%s: got %s, want %s", in, got, want)
++		}
++	}
++	if RedactURLs(nil) != nil {
++		t.Error("nil must stay nil")
++	}
++	cause := fmt.Errorf("download: %w", &URL.Error{Op: "Get", URL: `https://a.example/a "tok" b`, Err: io.EOF})
++	got := RedactURLs(cause)
++	if got.Error() != `download: Get "https://a.example": EOF` || !errors.Is(got, io.EOF) {
++		t.Errorf("got %v", got)
++	}
++}
++
++func TestHttpRequestErrorHidesTheAddress(t *testing.T) {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	host := ln.Addr().String()
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			line := make([]byte, 1024)
++			n, _ := c.Read(line)
++			switch {
++			case strings.Contains(string(line[:n]), "/redirect/"):
++				fmt.Fprintf(c, "HTTP/1.1 302 Found\r\nLocation: http://%s/gone/secret-c?t=secret-d\r\nContent-Length: 0\r\n\r\n", host)
++			case strings.Contains(string(line[:n]), "/location/"):
++				fmt.Fprint(c, "HTTP/1.1 302 Found\r\nLocation: http://b.example:port/secret-c?t=secret-d\r\nContent-Length: 0\r\n\r\n")
++			}
++			_ = c.Close()
++		}
++	}()
++	for _, url := range []string{
++		"http://user:secret-a@" + host + "/gone/secret-b?token=secret-c",
++		"http://" + host + "/redirect/secret-a?token=secret-b",
++		"http://" + host + "/location/secret-a?token=secret-b",
++		"bogus://" + host + "/secret-a?token=secret-b",
++		"http://" + host + " /secret-a?token=\"secret-b",
++		"http://" + host + "/%zz/secret-a",
++	} {
++		resp, err := HttpRequest(context.Background(), url, "GET", nil, nil)
++		if err == nil {
++			resp.Body.Close()
++			t.Errorf("%s: no error", url)
++			continue
++		}
++		if strings.Contains(err.Error(), "secret") {
++			t.Errorf("%s: %v", url, err)
++		}
++	}
++}
+diff --git a/component/resource/redact_test.go b/component/resource/redact_test.go
+new file mode 100644
+index 00000000..c5ea31d2
+--- /dev/null
++++ b/component/resource/redact_test.go
+@@ -0,0 +1,57 @@
++package resource
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/log"
++)
++
++// SlothClash core patch 0053: a failed update shows no part of the address
++// that may hold a subscription token, neither in the error the API returns
++// nor in the log.
++func TestFailedUpdateHidesTheAddress(t *testing.T) {
++	const secret = "SECRETTOKEN"
++	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, "http://127.0.0.1:1/other/"+secret+"?b="+secret, http.StatusFound)
++	}))
++	defer redirect.Close()
++	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(300 * time.Millisecond) }))
++	defer hang.Close()
++	logs := log.Subscribe()
++	defer log.UnSubscribe(logs)
++	for name, base := range map[string]string{"refused": "http://127.0.0.1:1", "redirect": redirect.URL, "timeout": hang.URL, "scheme": "bogus://h"} {
++		for _, fallback := range [][]string{nil, {"http://127.0.0.1:1/m/" + secret + "?t=" + secret}} {
++			vehicle := NewHTTPVehicle(base+"/sub/"+secret+"?token="+secret, "x", "", nil, 100*time.Millisecond, 0, WithFallbackURLs("p", fallback))
++			f := NewFetcher[string]("p", time.Hour, vehicle, nil, func([]byte) (string, error) { return "", nil }, nil)
++			_, _, err := f.Update()
++			if err == nil {
++				t.Errorf("%s: no error", name)
++			} else if strings.Contains(err.Error(), secret) {
++				t.Errorf("%s: %v", name, err)
++			}
++			f.updateWithLog()
++		}
++	}
++	seen := 0
++	for {
++		select {
++		case event := <-logs:
++			if strings.Contains(event.Payload, "[Provider]") {
++				seen++
++			}
++			if strings.Contains(event.Payload, secret) {
++				t.Errorf("log: %s", event.Payload)
++			}
++			continue
++		case <-time.After(200 * time.Millisecond):
++		}
++		break
++	}
++	if seen < 8 {
++		t.Errorf("only %d log lines seen", seen)
++	}
++}
+diff --git a/component/resource/vehicle.go b/component/resource/vehicle.go
+index e8cc4ee0..f34cf387 100644
+--- a/component/resource/vehicle.go
++++ b/component/resource/vehicle.go
+@@ -164,27 +164,16 @@ func ParseFallbackURLs(main string, urls []string) ([]string, error) {
+ 	return out, nil
+ }
+ 
+-// logURL is an address fit for the log: no user info and no query, where
+-// subscription tokens live.
+-func logURL(raw string) string {
+-	u, err := URL.Parse(raw)
+-	if err != nil {
+-		return "<invalid url>"
+-	}
+-	u.User = nil
+-	u.RawQuery = ""
+-	u.ForceQuery = false
+-	u.Fragment = ""
+-	u.RawFragment = ""
+-	return u.String()
+-}
++// logURL is an address fit for the log and the API: the scheme and the host.
++// Subscription tokens live in the query and as often in the path.
++func logURL(raw string) string { return mihomoHttp.Origin(raw) }
+ 
+-// reason is the error of an attempt without the address, which a request
+-// error repeats with its query.
++// reason is the error of an attempt without the address, which the text of
++// the list names already.
+ func reason(err error) error {
+ 	var urlErr *URL.Error
+ 	if errors.As(err, &urlErr) {
+-		return urlErr.Err
++		return mihomoHttp.RedactURLs(urlErr.Err)
+ 	}
+ 	return err
+ }
+@@ -203,7 +192,7 @@ func (h *HTTPVehicle) LastURL() string {
+ }
+ 
+ // LastURL is the address an http vehicle with fallback addresses read
+-// last, without its query, for the API; empty for every other vehicle.
++// last, as scheme and host for the API; empty for every other vehicle.
+ func LastURL(vehicle P.Vehicle) string {
+ 	if h, ok := vehicle.(*HTTPVehicle); ok {
+ 		if last := h.LastURL(); last != "" {
+diff --git a/component/resource/vehicle_test.go b/component/resource/vehicle_test.go
+index 23216fad..ffdda6d2 100644
+--- a/component/resource/vehicle_test.go
++++ b/component/resource/vehicle_test.go
+@@ -109,8 +109,8 @@ func TestHTTPVehicleAllFail(t *testing.T) {
+ 	backup := newMirror(t, status(403, ""))
+ 	_, _, err := vehicle(main.URL+"/sub?token=secret", time.Second, backup.URL+"/sub?token=secret").Read(context.Background(), utils.HashType{})
+ 	require.Error(t, err)
+-	assert.Contains(t, err.Error(), main.URL+"/sub: 500")
+-	assert.Contains(t, err.Error(), backup.URL+"/sub: 403")
++	assert.Contains(t, err.Error(), main.URL+": 500")
++	assert.Contains(t, err.Error(), backup.URL+": 403")
+ 	closed := closedURL(t)
+ 	_, _, err = vehicle(closed+"?token=secret", time.Second, backup.URL).Read(context.Background(), utils.HashType{})
+ 	require.Error(t, err)
+diff --git a/rules/provider/parse_test.go b/rules/provider/parse_test.go
+index c982e028..5e347b38 100644
+--- a/rules/provider/parse_test.go
++++ b/rules/provider/parse_test.go
+@@ -41,7 +41,7 @@ func TestParseRuleProviderFallbackURLs(t *testing.T) {
+ 	assert.Equal(t, 2, p.Count())
+ 	body, err := p.(*RuleSetProvider).MarshalJSON()
+ 	require.NoError(t, err)
+-	assert.Contains(t, string(body), `"lastUrl":"`+backup.URL+`/ru.yaml"`)
++	assert.Contains(t, string(body), `"lastUrl":"`+backup.URL+`"`)
+ }
+ 
+ // A single fallback address may be written as a plain string.

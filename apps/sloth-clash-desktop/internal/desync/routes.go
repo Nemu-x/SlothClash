@@ -17,8 +17,8 @@ const ManagedKey = "_sloth-desync-managed"
 const CustomRoutePrefix = "SLOTH-DESYNC-CUSTOM-"
 
 // Domains routed through each route.
-var YouTubeDomains = []string{"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com", "yt3.ggpht.com"}
-var DiscordDomains = []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com"}
+var YouTubeDomains = []string{"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com", "ggpht.com", "yt3.googleusercontent.com", "youtube-nocookie.com", "youtubekids.com", "yt.be"}
+var DiscordDomains = []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com", "discord.co", "discord.dev", "discord.gift", "discord.new", "discordstatus.com", "dis.gd"}
 
 // Rules returns the managed rules sending domains through route.
 func Rules(domains []string, route string) []string {

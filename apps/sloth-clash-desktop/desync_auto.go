@@ -240,6 +240,10 @@ func desyncErrorCode(err error) string {
 	switch {
 	case desyncFakeBusy(err):
 		return "busy"
+	case errors.Is(err, errDesyncSkipped):
+		return "busy"
+	case errors.Is(err, errDesyncCoreUnavailable):
+		return "core"
 	case strings.Contains(s, "canceled"):
 		return "canceled"
 	case strings.Contains(s, "dns") || strings.Contains(s, "resolve") || strings.Contains(s, "find ip"):
@@ -382,100 +386,106 @@ func waitDesyncGroup(ctx context.Context, endpoint, secret, route string) error 
 	}
 }
 
-// desyncTargets are the probe URLs of a service. The last one is a volume
-// target (desyncVolumeTargets): with the transfer test it must deliver more
-// than a frozen connection would.
-func desyncTargets(service string) []string {
-	if service == "youtube" {
-		return []string{"https://www.youtube.com/generate_204", "https://www.youtube.com/"}
-	}
-	return []string{"https://discord.com/api/v10/gateway", "https://cdn.discordapp.com/embed/avatars/0.png", "https://discord.com/login"}
+// The time one search budget of a built-in service gets, and the pause before
+// the next one. Variables so tests can shorten them.
+var (
+	desyncSearchBudget    = 30 * time.Second
+	desyncSearchBudgetGap = time.Second
+)
+
+// desyncSearch is the outcome of findDesyncTCP.
+type desyncSearch struct {
+	winner desync.Candidate
+	// partial is, when nothing passed, the candidate that got furthest through
+	// the targets; passed is how far (0: nobody passed even the first).
+	partial desync.Candidate
+	passed  int
+	// failure is why partial failed.
+	failure error
 }
 
-// Stop at the first candidate which passes two independent rounds, rather than
-// rewarding a single warm connection or a filtered site's error page.
-func chooseDesyncTCP(ctx context.Context, targets []string, candidates []desync.Candidate, probe func(context.Context, desync.Candidate, string) error, record func(desync.Candidate, int, error, time.Duration)) (desync.Candidate, error) {
-	for i, c := range candidates {
-		if ctx.Err() != nil {
-			return desync.Candidate{}, ctx.Err()
-		}
-		start := time.Now()
-		var err error
-		for round := 0; round < 2 && err == nil; round++ {
-			for _, target := range targets {
-				attempt := func() error {
-					one, cancel := context.WithTimeout(ctx, 5*time.Second)
-					defer cancel()
-					return probe(one, c, target)
-				}
-				if err = attempt(); desyncFakeBusy(err) && desyncWait(ctx, desyncBusyPause) {
-					err = attempt()
-				}
-				if err != nil {
-					break
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		record(c, i+1, err, time.Since(start))
-		if ctx.Err() != nil {
-			return desync.Candidate{}, ctx.Err()
-		}
-		if err == nil {
-			return c, nil
-		}
-	}
-	return desync.Candidate{}, fmt.Errorf("no candidate passed")
-}
-func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, background bool) (desync.Candidate, error) {
-	candidates := desync.Ordered(service, desyncCaps, desyncCachedSelection(network, service))
-	startAt := a.desyncCtl.tcpStart(service, len(candidates))
-	candidates = append(append([]desync.Candidate{}, candidates[startAt:]...), candidates[:startAt]...)
+// findDesyncTCP searches for a strategy that passes every target of service. It
+// works in budgets of desyncSearchBudget that resume where the previous one
+// stopped; a candidate cut off by the end of a budget is not counted as failed
+// and is tried again first. A search is one budget, or with whole as many as the
+// catalog needs, so that its failure means every candidate was tried.
+func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, background, whole bool) (desyncSearch, error) {
+	var out desyncSearch
+	ordered := desync.Ordered(service, desyncCaps, desyncCachedSelection(network, service))
+	targets := desyncTargets(service)
 	if !background {
-		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "testing", Total: len(candidates)})
+		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "testing", Total: len(ordered)})
+	}
+	fail := func(err error) (desyncSearch, error) {
+		if !background {
+			a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "failed", Code: desyncErrorCode(err)})
+		}
+		return out, err
+	}
+	if len(ordered) == 0 {
+		return fail(errDesyncExhausted)
 	}
 	if err := waitDesyncGroup(ctx, endpoint, secret, route); err != nil {
-		if !background {
-			a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "failed", Code: desyncErrorCode(err)})
-		}
-		return desync.Candidate{}, err
+		return fail(err)
 	}
-	trial, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	winner, err := chooseDesyncTCP(trial, desyncTargets(service), candidates, func(one context.Context, c desync.Candidate, target string) error {
-		_, e := probeDesyncOutbound(one, endpoint, secret, c.Name(route), target)
-		return e
-	}, func(c desync.Candidate, i int, e error, d time.Duration) {
-		a.desyncCtl.advanceTCP(lease, service, startAt, i, len(candidates), e == nil)
-		if !background {
-			a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "testing", Candidate: c.ID, Attempt: i, Total: len(candidates), Code: desyncErrorCode(e)})
+	for tried := 0; ; {
+		startAt := a.desyncCtl.tcpStart(service, len(ordered))
+		candidates := append(append([]desync.Candidate{}, ordered[startAt:]...), ordered[:startAt]...)[:len(ordered)-tried]
+		progress := map[string]int{}
+		counted := 0
+		trial, cancel := context.WithTimeout(ctx, desyncSearchBudget)
+		winner, err := chooseDesyncTCP(trial, targets, candidates, func(one context.Context, c desync.Candidate, target string) error {
+			_, e := probeDesyncOutbound(one, endpoint, secret, c.Name(route), target)
+			if e == nil && progress[c.ID] < len(targets) {
+				progress[c.ID]++
+			}
+			return e
+		}, func(c desync.Candidate, i int, e error, d time.Duration) {
+			if ctx.Err() != nil || trial.Err() != nil && counted > 0 {
+				return // cut off, not failed
+			}
+			counted++
+			tried++
+			if e != nil && progress[c.ID] > out.passed {
+				out.partial, out.passed, out.failure = c, progress[c.ID], e
+			}
+			a.desyncCtl.advanceTCP(lease, service, startAt, i, len(ordered), e == nil)
+			if !background {
+				a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "testing", Candidate: c.ID, Attempt: tried, Total: len(ordered), Code: desyncErrorCode(e)})
+			}
+			a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: c.ID, OK: e == nil, Code: desyncErrorCode(e), DurationMS: d.Milliseconds()})
+		})
+		budgetOver := trial.Err() != nil
+		cancel()
+		if err == nil {
+			out.winner = winner
+			return out, nil
 		}
-		a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: c.ID, OK: e == nil, Code: desyncErrorCode(e), DurationMS: d.Milliseconds()})
-	})
-	if err != nil {
-		if !background {
-			a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "failed", Code: desyncErrorCode(err)})
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
 		}
-		return desync.Candidate{}, err
+		if !whole || !budgetOver || tried >= len(ordered) {
+			return fail(err)
+		}
+		if !desyncWait(ctx, desyncSearchBudgetGap) {
+			return fail(ctx.Err())
+		}
 	}
-	return winner, nil
 }
 
-func (a *App) calibrateDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string) error {
-	winner, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, false)
+func (a *App) calibrateDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, whole bool) (desyncSearch, error) {
+	found, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, false, whole)
 	if err != nil {
-		return err
+		return found, err
 	}
-	if err = a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, winner.Name(route)); err != nil {
+	if err = a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, found.winner.Name(route)); err != nil {
 		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "failed", Code: desyncErrorCode(err)})
-		return err
+		return found, err
 	}
-	saveDesyncSelection(network, service, winner.ID)
+	saveDesyncSelection(network, service, found.winner.ID)
 	a.desyncCtl.resetTCP(lease, service)
-	a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "ready", Candidate: winner.ID})
-	return nil
+	a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "ready", Candidate: found.winner.ID})
+	return found, nil
 }
 
 type desyncUDPActivity struct {
@@ -699,7 +709,7 @@ func (a *App) GetDesyncDiagnosticReport() string {
 		}
 	}
 	report := map[string]any{"format": "sloth-desync-1", "at": time.Now().UTC().Format(time.RFC3339), "appVersion": AppVersion, "platform": runtime.GOOS, "arch": runtime.GOARCH, "coreVersion": info.Version, "coreSHA256": coreSHA, "features": info.Features, "connected": status.Connected, "mode": status.Mode, "traffic": status.Traffic, "services": map[string]bool{"enabled": status.Settings.Enabled, "youtube": status.Settings.YouTube, "discord": status.Settings.Discord, "voice": status.Settings.DiscordUDP}, "automatic": auto}
-	report["controllerRevision"] = 5
+	report["controllerRevision"] = 6
 	report["desyncOnly"] = status.DesyncOnly
 	report["providerMode"] = desyncProviderModeLabel(status.ProviderMode)
 	// Custom domains appear only as the install-keyed digest probe targets

@@ -18,6 +18,7 @@ const APPLIED_PHASES = new Set([
   'media',
   'receiving',
   'partial',
+  'limited',
 ])
 
 /** Strategy kinds with a plain-words phrase (desync.strategy.kind.*). */

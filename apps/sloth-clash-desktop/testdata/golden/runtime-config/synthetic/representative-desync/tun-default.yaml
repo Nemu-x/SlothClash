@@ -90,6 +90,20 @@ proxies:
         stable-binding: true
         ttl: 8
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       name: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
       reject-quic: true
@@ -264,6 +278,22 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
+      fake:
+        prefix: -1
+        ttl: 5
+      name: SLOTH-DESYNC-DISCORD-s62607cf66f
+      reject-quic: true
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      fake:
+        prefix: -1
+        ttl: 3
+      name: SLOTH-DESYNC-DISCORD-s9e8b15049f
+      reject-quic: true
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
       name: SLOTH-DESYNC-DISCORD-s15f5cfcd23
       reject-quic: true
       tlsrec: 3+s
@@ -290,6 +320,12 @@ proxies:
               min-piece: 2
               to: 8+s
       reject-quic: true
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
@@ -370,20 +406,12 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
+      disorder: true
       dns-fallback: true
-      fake:
-        prefix: -1
-        ttl: 3
-      name: SLOTH-DESYNC-DISCORD-s9e8b15049f
+      name: SLOTH-DESYNC-DISCORD-s6519de7964
       reject-quic: true
-      type: desync
-    - _sloth-desync-managed: true
-      dns-fallback: true
-      fake:
-        prefix: -1
-        ttl: 5
-      name: SLOTH-DESYNC-DISCORD-s62607cf66f
-      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
@@ -441,10 +469,12 @@ proxy-groups:
         - PASS
       type: select
     - _sloth-desync-managed: true
-      default-selected: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
+      default-selected: SLOTH-DESYNC-YOUTUBE-s6519de7964
       hidden: true
       name: SLOTH-DESYNC-YOUTUBE
       proxies:
+        - SLOTH-DESYNC-YOUTUBE-s6519de7964
+        - SLOTH-DESYNC-YOUTUBE-s9b0f45579d
         - SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
         - SLOTH-DESYNC-YOUTUBE-s30879a4293
         - SLOTH-DESYNC-YOUTUBE-s1855283037
@@ -475,10 +505,13 @@ proxy-groups:
       name: SLOTH-DESYNC-DISCORD
       proxies:
         - SLOTH-DESYNC-DISCORD-s30879a4293
+        - SLOTH-DESYNC-DISCORD-s62607cf66f
+        - SLOTH-DESYNC-DISCORD-s9e8b15049f
         - SLOTH-DESYNC-DISCORD-s15f5cfcd23
         - SLOTH-DESYNC-DISCORD-s1855283037
         - SLOTH-DESYNC-DISCORD-sf0976f29b4
         - SLOTH-DESYNC-DISCORD-s554e5bf206
+        - SLOTH-DESYNC-DISCORD-s9b0f45579d
         - SLOTH-DESYNC-DISCORD-se00f908f95
         - SLOTH-DESYNC-DISCORD-saac5e9ce30
         - SLOTH-DESYNC-DISCORD-se37a819919
@@ -490,8 +523,7 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s13ab09bb4d
         - SLOTH-DESYNC-DISCORD-scacee1fcd5
         - SLOTH-DESYNC-DISCORD-s4797c0aa21
-        - SLOTH-DESYNC-DISCORD-s9e8b15049f
-        - SLOTH-DESYNC-DISCORD-s62607cf66f
+        - SLOTH-DESYNC-DISCORD-s6519de7964
         - SLOTH-DESYNC-DISCORD-sbdf889895a
         - SLOTH-DESYNC-DISCORD-s6aafd402a0
         - SLOTH-DESYNC-DISCORD-s6fae1e8a40
@@ -512,8 +544,16 @@ rules:
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubei.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.com)),SLOTH-DESYNC-DISCORD
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.com)),SLOTH-DESYNC-DISCORD
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.gg)),SLOTH-DESYNC-DISCORD
@@ -526,4 +566,16 @@ rules:
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.media)),SLOTH-DESYNC-DISCORD
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discordcdn.com)),SLOTH-DESYNC-DISCORD
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discordcdn.com)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.co)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.co)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.dev)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.dev)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.gift)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.gift)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discord.new)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discord.new)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,discordstatus.com)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,discordstatus.com)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,dis.gd)),SLOTH-DESYNC-DISCORD
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,dis.gd)),SLOTH-DESYNC-DISCORD
     - MATCH,PROXY

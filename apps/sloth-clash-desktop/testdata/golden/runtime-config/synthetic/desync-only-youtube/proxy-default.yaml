@@ -56,6 +56,20 @@ failed-connections:
     size: 256
 proxies:
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       name: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
       reject-quic: true
@@ -224,10 +238,12 @@ proxies:
       type: desync
 proxy-groups:
     - _sloth-desync-managed: true
-      default-selected: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
+      default-selected: SLOTH-DESYNC-YOUTUBE-s6519de7964
       hidden: true
       name: SLOTH-DESYNC-YOUTUBE
       proxies:
+        - SLOTH-DESYNC-YOUTUBE-s6519de7964
+        - SLOTH-DESYNC-YOUTUBE-s9b0f45579d
         - SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
         - SLOTH-DESYNC-YOUTUBE-s30879a4293
         - SLOTH-DESYNC-YOUTUBE-s1855283037
@@ -265,6 +281,14 @@ rules:
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubei.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
     - MATCH,DIRECT

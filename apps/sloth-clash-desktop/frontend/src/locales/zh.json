@@ -855,6 +855,7 @@
       "queued": "等待检测",
       "not_needed": "未被封锁 · 无需 Desync",
       "unavailable": "Desync 无法解锁此网站",
+      "limited": "部分可用 · 正在寻找更好的策略",
       "no_strategy": "没有可用的策略 · 暂时直连，将自动重试",
       "failed_direct": "Desync 不可用 · 将自动重试",
       "fixed": "默认策略 · 应用无法测试",

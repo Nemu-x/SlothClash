@@ -98,6 +98,9 @@ const PHASE_TONE: Record<string, DesyncTone> = {
   // Custom domain: no strategy works (likely blocked by IP); the profile
   // carries it.
   unavailable: 'problem',
+  // No strategy carries the whole service and nothing else does either; the
+  // one that got furthest is used while the search goes on.
+  limited: 'pending',
   // Desync-only profile (no reserve): no strategy works, the route goes
   // direct while the search repeats. Nothing else carries the service, so it
   // does not work: red.

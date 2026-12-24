@@ -15,8 +15,8 @@ func TestStrategiesDescribeTheCatalog(t *testing.T) {
 	for _, s := range list {
 		byName[s.Name] = s
 	}
-	if len(list) != 22+9 {
-		t.Fatalf("%d strategies, want 22 TCP + 9 UDP", len(list))
+	if len(list) != 24+9 {
+		t.Fatalf("%d strategies, want 24 TCP + 9 UDP", len(list))
 	}
 	for name, want := range map[string]struct {
 		kind      string
@@ -27,6 +27,7 @@ func TestStrategiesDescribeTheCatalog(t *testing.T) {
 		"tlsrec-1s":            {desync.KindTLSRec, 1, true, true},
 		"tlsrec-3s":            {desync.KindTLSRec, 2, true, true},
 		"tlsrec-multi":         {desync.KindTLSRec, 4, true, true},
+		"tlsrec-dense":         {desync.KindTLSRec, 5, true, true},
 		"random-tlsrec":        {desync.KindTLSRecRandom, 1, true, true},
 		"split-1s":             {desync.KindSplit, 2, true, true},
 		"tlsrec-1s-split-1":    {desync.KindTLSRecSplit, 1, true, true},

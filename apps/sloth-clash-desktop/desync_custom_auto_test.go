@@ -227,7 +227,7 @@ func TestDesyncCustomNotBlockedSelectsDirect(t *testing.T) {
 		t.Fatal("not-needed outcome not cached")
 	}
 	// Two rounds through DIRECT, with the reachability filter, at the site.
-	if probes := core.probeLog(); len(probes) != 2 || probes[0] != "DIRECT https://example.org/ 100-599" {
+	if probes := core.probeLog(); len(probes) != 2 || probes[0] != "DIRECT https://example.org/ 200-450/452-499" {
 		t.Fatalf("probes: %v", probes)
 	}
 }
@@ -253,7 +253,7 @@ func TestDesyncCustomFindsWinnerAfterFailedBaseline(t *testing.T) {
 		t.Fatalf("baseline must come first, then the catalog order: %v", probes)
 	}
 	for _, p := range probes {
-		if !strings.HasSuffix(p, " https://example.org/ 100-599") {
+		if !strings.HasSuffix(p, " https://example.org/ 200-450/452-499") {
 			t.Fatalf("probe outside reachability mode: %s", p)
 		}
 	}

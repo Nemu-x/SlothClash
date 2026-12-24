@@ -43,10 +43,7 @@ func probeCore(t *testing.T, backend string, roots *x509.CertPool) *httptest.Ser
 			return
 		}
 		_ = resp.Body.Close()
-		lo, hi, _ := strings.Cut(expected, "-")
-		min, _ := strconv.Atoi(lo)
-		max, _ := strconv.Atoi(hi)
-		if r.URL.Query().Get("detail") == "1" && (resp.StatusCode < min || resp.StatusCode > max) {
+		if r.URL.Query().Get("detail") == "1" && !statusExpected(expected, resp.StatusCode) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "HTTP response did not match the expected status"})
 			return
@@ -55,6 +52,22 @@ func probeCore(t *testing.T, backend string, roots *x509.CertPool) *httptest.Ser
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// statusExpected reads the core's status filter: "204", "200-299", "a/b".
+func statusExpected(expected string, status int) bool {
+	for _, segment := range strings.Split(expected, "/") {
+		lo, hi, isRange := strings.Cut(segment, "-")
+		if !isRange {
+			hi = lo
+		}
+		from, _ := strconv.Atoi(lo)
+		to, _ := strconv.Atoi(hi)
+		if status >= from && status <= to {
+			return true
+		}
+	}
+	return false
 }
 
 func TestDesyncReachableProbeNeedsVerifiedTLSButAnyStatus(t *testing.T) {
@@ -108,7 +121,7 @@ func TestDesyncProbeModesSendTheirStatusFilter(t *testing.T) {
 	endpoint := strings.TrimPrefix(core.URL, "http://")
 	_, _ = probeDesyncOutbound(context.Background(), endpoint, "", "SLOTH-DESYNC-YOUTUBE", "https://www.youtube.com/generate_204")
 	_, _ = probeDesyncOutboundMode(context.Background(), endpoint, "", "DIRECT", desyncCustomTarget("example.org"), desyncProbeReachable)
-	if seen["https://www.youtube.com/generate_204"] != "200-299" || seen["https://example.org/"] != "100-599" {
+	if seen["https://www.youtube.com/generate_204"] != "204" || seen["https://example.org/"] != "200-450/452-499" {
 		t.Fatalf("status filters: %v", seen)
 	}
 }
@@ -146,7 +159,7 @@ func TestDesyncProbeUsesTransferTestWhenTheCoreHasIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := queries[1]
-	if paths[1] != "/proxies/R/transfer" || q["max-bytes"] != "65536" || q["min-bytes"] != "" || q["stall"] != "2000" || q["expected"] != "200-299" || q["detail"] != "" {
+	if paths[1] != "/proxies/R/transfer" || q["max-bytes"] != "65536" || q["min-bytes"] != "" || q["stall"] != "2000" || q["expected"] != "200" || q["detail"] != "" {
 		t.Fatalf("small target: %s %v", paths[1], q)
 	}
 	_, err := probeDesyncOutbound(context.Background(), endpoint, "", "R", "https://discord.com/login")
@@ -159,13 +172,23 @@ func TestDesyncProbeUsesTransferTestWhenTheCoreHasIt(t *testing.T) {
 	if _, err := probeDesyncOutboundMode(context.Background(), endpoint, "", "R", "https://example.org/", desyncProbeReachable); err != nil {
 		t.Fatal(err)
 	}
-	if q := queries[3]; paths[3] != "/proxies/R/transfer" || q["expected"] != "100-599" || q["min-bytes"] != "" || q["max-bytes"] != "65536" {
+	if q := queries[3]; paths[3] != "/proxies/R/transfer" || q["expected"] != "200-450/452-499" || q["min-bytes"] != "" || q["max-bytes"] != "65536" {
 		t.Fatalf("custom domain: %s %v", paths[3], q)
 	}
 	for _, service := range []string{"youtube", "discord"} {
-		targets := desyncTargets(service)
-		if !desyncVolumeTargets[targets[len(targets)-1]] {
-			t.Errorf("%s: the last target is not a volume target: %v", service, targets)
+		volume := false
+		for _, target := range desyncTargets(service) {
+			if target == desyncVideoTarget {
+				target = desyncVideoMapping
+			}
+			spec, ok := desyncProbeSpecs[target]
+			if !ok || spec.expected == "" {
+				t.Errorf("%s: %s has no spec", service, target)
+			}
+			volume = volume || spec.minBytes > 0
+		}
+		if !volume {
+			t.Errorf("%s: no target proves a transfer", service)
 		}
 	}
 }

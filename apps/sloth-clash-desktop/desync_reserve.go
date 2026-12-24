@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -111,14 +112,15 @@ func desyncTCPCheck(ctx context.Context, endpoint, secret, service, proxy string
 }
 
 // One failed scheduled check never changes a route. Follow-up checks use fresh
-// connections, are separated in time and remain cancellation bounded. A busy
-// one proves nothing against the strategy, so it keeps the route too.
+// connections, are separated in time and remain cancellation bounded. A busy or
+// inconclusive one proves nothing against the strategy, so it keeps the route
+// too.
 func confirmDesyncTCPFailure(ctx context.Context, check func(context.Context) error, pause func(context.Context) bool) bool {
 	for i := 0; i < 2; i++ {
 		if !pause(ctx) || ctx.Err() != nil {
 			return false
 		}
-		if err := check(ctx); err == nil || desyncFakeBusy(err) {
+		if err := check(ctx); err == nil || desyncFakeBusy(err) || desyncInconclusive(err) {
 			return false
 		}
 	}
@@ -126,10 +128,13 @@ func confirmDesyncTCPFailure(ctx context.Context, check func(context.Context) er
 }
 
 // noReserve is the Desync-only profile: there is no subscription to fall back
-// to, so the reserve is never verified or selected. When no strategy works
-// the group selects PASS (which, in that profile, ends at MATCH,DIRECT), the
-// service reports no_strategy and the search is repeated in the background
-// after a doubling backoff (recoverDesyncNoStrategy).
+// to, so the reserve is never verified or selected. The first search then goes
+// through the whole catalog. When no strategy passes everything, the one that
+// got furthest is used (limited), and with none of any use the group selects
+// PASS (which, in that profile, ends at MATCH,DIRECT; no_strategy). Either way
+// the search is repeated in the background after a doubling backoff
+// (recoverDesyncNoStrategy). With a reserve, a partly working strategy is used
+// only when the reserve does not work either.
 func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, noReserve bool) {
 	var group desyncUDPProxy
 	for {
@@ -153,13 +158,23 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 	}
 	for ctx.Err() == nil {
 		if !reserve {
-			err := a.calibrateDesyncTCP(ctx, lease, network, endpoint, secret, service, route)
+			found, err := a.calibrateDesyncTCP(ctx, lease, network, endpoint, secret, service, route, noReserve)
 			if ctx.Err() != nil {
 				return
 			}
+			if noReserve && desyncInconclusive(err) {
+				// Nothing was learned: keep the selection, and look again soon.
+				a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "checking", Code: desyncErrorCode(err)})
+				if !desyncWait(ctx, desyncInconclusiveRetry) {
+					return
+				}
+				continue
+			}
 			if err != nil && noReserve {
-				a.desyncNoStrategy(ctx, lease, endpoint, secret, service, route, err)
-				if !a.recoverDesyncNoStrategy(ctx, lease, network, endpoint, secret, service, route) {
+				if !a.applyDesyncPartial(ctx, lease, endpoint, secret, service, route, found) {
+					a.desyncNoStrategy(ctx, lease, endpoint, secret, service, route, err)
+				}
+				if !a.recoverDesyncNoStrategy(ctx, lease, network, endpoint, secret, service, route, found) {
 					return
 				}
 				err = nil // a strategy is applied (ready): monitor it below
@@ -172,7 +187,7 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 						a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "profile", Candidate: "profile"})
 						a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: "profile", OK: true, Code: "fallback_applied"})
 					}
-				} else {
+				} else if !a.applyDesyncPartial(ctx, lease, endpoint, secret, service, route, found) {
 					a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "failed", Code: desyncErrorCode(fallbackErr)})
 				}
 				if !reserve {
@@ -186,8 +201,10 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 					check := func(one context.Context) error { return desyncTCPCheck(one, endpoint, secret, service, route) }
 					err = check(ctx)
 					if err == nil {
+						refreshDesyncSelection(network, service)
 						continue
 					}
+					candidate := desyncCachedSelection(network, service)
 					a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "checking", Code: desyncErrorCode(err)})
 					if confirmDesyncTCPFailure(ctx, check, func(c context.Context) bool { return desyncWait(c, 3*time.Second) }) {
 						break
@@ -195,7 +212,7 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 					if ctx.Err() != nil {
 						return
 					}
-					a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "ready"})
+					a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "ready", Candidate: candidate})
 				}
 				continue
 			}
@@ -204,7 +221,8 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 		if !desyncWait(ctx, 45*time.Second) {
 			return
 		}
-		winner, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, true)
+		found, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, true, false)
+		winner := found.winner
 		if ctx.Err() != nil {
 			return
 		}
@@ -237,6 +255,24 @@ func (a *App) desyncNoStrategy(ctx context.Context, lease uint64, endpoint, secr
 	a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "no_strategy", Code: desyncErrorCode(cause)})
 }
 
+// applyDesyncPartial selects the strategy that got furthest in a failed search,
+// if one passed anything at all: part of the service (its page, say, but not its
+// media) works through it, where a direct connection is known to be blocked. The
+// service reports limited, never ready, with what fails.
+func (a *App) applyDesyncPartial(ctx context.Context, lease uint64, endpoint, secret, service, route string, found desyncSearch) bool {
+	if found.passed == 0 || a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, found.partial.Name(route)) != nil {
+		return false
+	}
+	code := desyncErrorCode(found.failure)
+	a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "limited", Candidate: found.partial.ID, Code: code})
+	a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: found.partial.ID, Code: "partial_applied"})
+	return true
+}
+
+// desyncInconclusiveRetry is the wait after a search that could not test
+// anything (no network, the core reloading).
+var desyncInconclusiveRetry = 10 * time.Second
+
 // The no-strategy retry backoff: 1 minute, doubling up to 30 (as for custom
 // domains). A variable so tests can shorten it.
 var desyncNoStrategyRetry = time.Minute
@@ -250,23 +286,40 @@ func desyncNoStrategyBackoff(retry int) time.Duration {
 }
 
 // recoverDesyncNoStrategy repeats a failed no-reserve search until a strategy
-// works, then applies it and reports ready (true; false when ctx ends). The
-// retries are background searches, so the visible status stays no_strategy
-// (route direct) instead of flashing testing/failed every round; their
+// works, then applies it and reports ready (true; false when ctx ends). Every
+// retry goes through the whole catalog. The retries are background searches, so
+// the visible status stays no_strategy (route direct) or limited instead of
+// flashing testing/failed every round; it changes when another strategy gets
+// further, or when the partly working one (found) no longer helps. Their
 // attempts are still recorded for diagnostics. Check again (RetryDesyncAuto)
 // restarts the session, which searches immediately.
-func (a *App) recoverDesyncNoStrategy(ctx context.Context, lease uint64, network, endpoint, secret, service, route string) bool {
+func (a *App) recoverDesyncNoStrategy(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, found desyncSearch) bool {
+	partial := found.passed
 	for retry := 1; ; retry++ {
 		if !desyncWait(ctx, desyncNoStrategyBackoff(retry)) {
 			return false
 		}
-		winner, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, true)
+		next, err := a.findDesyncTCP(ctx, lease, network, endpoint, secret, service, route, true, true)
 		if ctx.Err() != nil {
 			return false
 		}
-		if err != nil {
+		if desyncInconclusive(err) {
+			retry-- // the round did not happen
 			continue
 		}
+		if err != nil {
+			switch {
+			case next.passed > 0 && next.passed != partial:
+				if a.applyDesyncPartial(ctx, lease, endpoint, secret, service, route, next) {
+					partial = next.passed
+				}
+			case next.passed == 0 && partial > 0 && errors.Is(err, errDesyncExhausted):
+				a.desyncNoStrategy(ctx, lease, endpoint, secret, service, route, err)
+				partial = 0
+			}
+			continue
+		}
+		winner := next.winner
 		if err := a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, winner.Name(route)); err != nil {
 			if ctx.Err() != nil {
 				return false

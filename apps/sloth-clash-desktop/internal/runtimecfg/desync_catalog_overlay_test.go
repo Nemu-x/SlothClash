@@ -22,9 +22,9 @@ func TestDesyncOverlayYAMLPerOS(t *testing.T) {
 		absent, present []string
 		tcp             int
 	}{
-		{desynctest.Windows(), nil, []string{"fake:", "disorder: true", "oob: true", "split-wait: sent", "split-wait: acked", "stable-binding: true"}, 22},
-		{desynctest.Linux(), nil, []string{"fake:", "disorder: true", "oob: true", "split-wait: sent", "split-wait: acked", "stable-binding: true"}, 22},
-		{desynctest.Darwin(), []string{"fake:", "split-wait: sent"}, []string{"disorder: true", "oob: true", "split-wait: acked", "stable-binding: true"}, 15},
+		{desynctest.Windows(), nil, []string{"fake:", "disorder: true", "oob: true", "split-wait: sent", "split-wait: acked", "stable-binding: true"}, 24},
+		{desynctest.Linux(), nil, []string{"fake:", "disorder: true", "oob: true", "split-wait: sent", "split-wait: acked", "stable-binding: true"}, 24},
+		{desynctest.Darwin(), []string{"fake:", "split-wait: sent"}, []string{"disorder: true", "oob: true", "split-wait: acked", "stable-binding: true"}, 17},
 	} {
 		t.Run(tc.caps.OS, func(t *testing.T) {
 			doc := map[string]any{"rules": []any{"MATCH,DIRECT"}}

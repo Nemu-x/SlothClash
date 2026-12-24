@@ -187,10 +187,12 @@ const (
 	// desyncProbeStrict: a successful HTTP status from a fixed service URL
 	// (YouTube, Discord). An error page does not count.
 	desyncProbeStrict desyncProbeMode = iota
-	// desyncProbeReachable (custom domains): any HTTP response over TLS that
+	// desyncProbeReachable (custom domains): an HTTP response over TLS that
 	// verified for the URL's host. The user's site has no known-good URL, so
-	// the status says nothing about DPI; the verified certificate proves the
-	// connection reached the real server rather than a block page.
+	// its status says little about DPI; the verified certificate proves the
+	// connection reached the real server rather than a block page. A server
+	// error (5xx) or "unavailable for legal reasons" (451) is no working site
+	// though, however it was reached.
 	desyncProbeReachable
 )
 
@@ -200,7 +202,7 @@ const (
 // outside this range.
 func (m desyncProbeMode) expected() string {
 	if m == desyncProbeReachable {
-		return "100-599"
+		return "200-450/452-499"
 	}
 	return "200-299"
 }
@@ -218,15 +220,6 @@ const desyncProbeMaxBytes = 64 << 10
 // reported freeze threshold, small enough for a 5 s probe on a slow link.
 const desyncVolumeMinBytes = 32 << 10
 
-// desyncVolumeTargets are the service probe URLs whose bodies are known to
-// exceed desyncVolumeMinBytes (discord.com/login about 72 KB, the YouTube home
-// page about 1 MB, both measured 2026-10-30), so a short body there is a
-// failure rather than a small page.
-var desyncVolumeTargets = map[string]bool{
-	"https://discord.com/login": true,
-	"https://www.youtube.com/":  true,
-}
-
 func probeDesyncOutbound(ctx context.Context, endpoint, secret, route, target string) (int, error) {
 	return probeDesyncOutboundMode(ctx, endpoint, secret, route, target, desyncProbeStrict)
 }
@@ -239,44 +232,98 @@ func probeDesyncOutbound(ctx context.Context, endpoint, secret, route, target st
 // failure reason and to fail a status outside the expected range (a stock core
 // ignores it and reports the latency, the core's own answer by default).
 func probeDesyncOutboundMode(ctx context.Context, endpoint, secret, route, target string, mode desyncProbeMode) (int, error) {
-	q := url.Values{"url": {target}, "timeout": {"10000"}, "expected": {mode.expected()}}
+	if target == desyncVideoTarget {
+		return probeDesyncVideo(ctx, endpoint, secret, route)
+	}
+	spec, known := desyncProbeSpecs[target]
+	if !known || mode != desyncProbeStrict {
+		spec = desyncProbeSpec{expected: mode.expected()}
+	}
+	result, err := desyncTransfer(ctx, endpoint, secret, route, target, spec)
+	return result.Delay, err
+}
+
+// desyncBrowserHello is the ClientHello of the probes. What passes a filter
+// with Go's hello may not pass with the one browsers send (core patch 0055).
+const desyncBrowserHello = "chrome155"
+
+// desyncTransferResult is the core's answer to a passed probe.
+type desyncTransferResult struct {
+	Delay int    `json:"delay"`
+	Body  string `json:"body"` // the first bytes, with desyncHelloCoreSupported
+}
+
+// desyncTransferError is a probe that the core made and that failed.
+type desyncTransferError struct {
+	Status  int
+	Message string
+	// Connected: the server's address answered, the failure came after. True
+	// also when the core does not say.
+	Connected bool
+}
+
+func (e *desyncTransferError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("core probe: HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("core probe: HTTP %d: %s", e.Status, e.Message)
+}
+
+// desyncTransfer makes one probe of target through route.
+func desyncTransfer(ctx context.Context, endpoint, secret, route, target string, spec desyncProbeSpec) (desyncTransferResult, error) {
+	var result desyncTransferResult
+	q := url.Values{"url": {target}, "timeout": {"10000"}, "expected": {spec.expected}}
 	path := "/proxies/" + url.PathEscape(route) + "/delay?" + q.Encode() + "&detail=1"
 	if desyncTransferCoreSupported() {
 		q.Set("max-bytes", strconv.Itoa(desyncProbeMaxBytes))
 		q.Set("stall", "2000") // a frozen connection never resumes; fail before the caller's 5-6 s
-		if desyncVolumeTargets[target] {
-			q.Set("min-bytes", strconv.Itoa(desyncVolumeMinBytes))
+		if spec.minBytes > 0 {
+			q.Set("min-bytes", strconv.Itoa(spec.minBytes))
+		}
+		if embeddedCoreHas("transfer-hello") {
+			q.Set("fingerprint", desyncBrowserHello)
+			if spec.timeout > 0 {
+				q.Set("timeout", strconv.FormatInt(spec.timeout.Milliseconds(), 10))
+			}
+			if spec.capture > 0 {
+				q.Set("capture", strconv.Itoa(spec.capture))
+			}
 		}
 		path = "/proxies/" + url.PathEscape(route) + "/transfer?" + q.Encode()
 	}
 	resp, err := coreDoWithEndpoint(ctx, endpoint, secret, http.MethodGet, path, nil)
 	if err != nil {
-		return 0, err
+		if ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", errDesyncCoreUnavailable, err)
+		}
+		return result, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if readErr != nil {
-			return 0, fmt.Errorf("core probe: HTTP %d: %w", resp.StatusCode, readErr)
+			return result, fmt.Errorf("core probe: HTTP %d: %w", resp.StatusCode, readErr)
 		}
 		var failure struct {
-			Message string `json:"message"`
+			Message   string `json:"message"`
+			Connected *bool  `json:"connected"`
 		}
 		_ = json.Unmarshal(body, &failure)
 		message := strings.TrimSpace(failure.Message)
 		if message == "" && !json.Valid(body) {
 			message = strings.TrimSpace(string(body))
 		}
-		if message != "" {
-			return 0, fmt.Errorf("core probe: HTTP %d: %s", resp.StatusCode, truncateString(runtimecfg.RedactCredentialQuery(message), 1024))
+		if resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusGatewayTimeout {
+			// 503 and 504 are results of a probe; anything else (404: no such
+			// outbound, 401) means none was made.
+			return result, fmt.Errorf("%w: HTTP %d", errDesyncCoreUnavailable, resp.StatusCode)
 		}
-		return 0, fmt.Errorf("core probe: HTTP %d", resp.StatusCode)
+		return result, &desyncTransferError{
+			Status:    resp.StatusCode,
+			Message:   truncateString(runtimecfg.RedactCredentialQuery(message), 1024),
+			Connected: failure.Connected == nil || *failure.Connected,
+		}
 	}
-	var body struct {
-		Delay int `json:"delay"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, err
-	}
-	return body.Delay, nil
+	err = json.NewDecoder(resp.Body).Decode(&result)
+	return result, err
 }

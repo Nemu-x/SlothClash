@@ -50,6 +50,7 @@ dns:
 geodata-mode: true
 geo-auto-update: false
 reality-mlkem: auto
+client-fingerprint-policy: modern
 proxies:
     - _sloth-desync-managed: true
       dns-fallback: true

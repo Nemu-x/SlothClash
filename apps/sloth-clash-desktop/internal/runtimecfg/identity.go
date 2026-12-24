@@ -29,4 +29,7 @@ func ApplyIdentityHeaders(req *http.Request, c SubscriptionClient) {
 	if v := strings.TrimSpace(c.AppVersion); v != "" {
 		req.Header.Set("x-app-version", v)
 	}
+	if c.FingerprintModern {
+		req.Header.Set(FingerprintPolicyHeader, "modern")
+	}
 }

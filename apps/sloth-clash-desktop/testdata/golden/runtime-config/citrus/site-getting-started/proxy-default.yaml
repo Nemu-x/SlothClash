@@ -42,5 +42,6 @@ dns:
 geodata-mode: true
 geo-auto-update: false
 reality-mlkem: auto
+client-fingerprint-policy: modern
 rules:
     - MATCH,DIRECT

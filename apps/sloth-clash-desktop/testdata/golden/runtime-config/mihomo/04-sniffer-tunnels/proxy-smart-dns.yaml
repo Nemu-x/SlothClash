@@ -65,6 +65,7 @@ dns:
 geodata-mode: true
 geo-auto-update: false
 reality-mlkem: auto
+client-fingerprint-policy: modern
 tunnels:
     - address: 127.0.0.1:7001
       network: tcp

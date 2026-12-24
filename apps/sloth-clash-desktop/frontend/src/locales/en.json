@@ -193,6 +193,14 @@
     "serviceUpdateBody": "The privileged helper service is outdated (v{{version}}, needs v{{expected}}+). It contains important security fixes.",
     "serviceUpdateAdminHint": "Reinstalling requires administrator rights — accept the prompt, or ask your administrator.",
     "serviceUpdateAction": "Update service",
+    "fingerprint": {
+      "title": "TLS fingerprint",
+      "policy": "Generic names (chrome, firefox, auto)",
+      "modern": "Modern: newest browsers",
+      "compatibility": "Compatibility: as in earlier versions",
+      "unsupported": "The bundled core does not support this setting.",
+      "hint": "Decides what a node with “chrome” or “firefox” in the profile sends. Exact versions such as chrome133 and nodes without a fingerprint never change. Switch to Compatibility if nodes stopped connecting. In Modern mode the app tells your subscription provider so with a request header."
+    },
     "reality": {
       "title": "REALITY",
       "mlkem": "ML-KEM key share (X25519MLKEM768)",

@@ -391,6 +391,7 @@ func overlaySlothRuntimeOnMap(m map[string]any, mixedPort, ctrlPort int, secret,
 	applyUserTunOverlay(m, p.TUN)
 	applyUserTrafficOverlay(m, p.Traffic)
 	applyRealityOverlay(m, p.Reality)
+	applyFingerprintOverlay(m, p.Fingerprint)
 	applyDesyncOverlay(m, p.Desync, p.DesyncCache, env.DesyncNetworkKey)
 
 	// Corp-VPN coexistence LAST: corp route-exclude / split-DNS are mandatory for

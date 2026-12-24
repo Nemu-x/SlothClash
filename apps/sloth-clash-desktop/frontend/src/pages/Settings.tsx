@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { main } from '../api/models'
 import { DesyncSummaryCard } from '../components/DesyncSummaryCard'
+import { FingerprintCard } from '../components/FingerprintCard'
 import type { SettingsResetMode } from '../components/SettingsResetModal'
 import { APP_DOWNLOADS_URL, APP_REPO_URL, APP_TELEGRAM_URL } from '../constants'
 import { useCoreBuild } from '../hooks/queries/useCoreBuild'
@@ -365,6 +366,7 @@ export function SettingsPage({
     tunPrefs,
     trafficPrefs,
     realityPrefs,
+    fingerprintPrefs,
     appUpdateEnabled,
     corpVpnEnabled,
     connectionPrefs,
@@ -643,6 +645,10 @@ export function SettingsPage({
             </div>
           </div>
 
+          <FingerprintCard
+            prefs={fingerprintPrefs}
+            onCommit={(policy) => void prefs.commitFingerprintPolicy(policy)}
+          />
           <RealityCard prefs={realityPrefs} onCommit={onSetReality} />
           <DesyncSummaryCard
             connected={state?.connection?.status === 'connected'}

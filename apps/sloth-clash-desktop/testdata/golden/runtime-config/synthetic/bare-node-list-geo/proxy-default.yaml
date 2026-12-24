@@ -51,6 +51,7 @@ geo-auto-update: false
 geoip: {{DATA_DIR}}/geo/geoip.dat
 geosite: {{DATA_DIR}}/geo/geosite.dat
 reality-mlkem: auto
+client-fingerprint-policy: modern
 proxy-providers:
     sub1:
         health-check:

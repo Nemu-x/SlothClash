@@ -85,16 +85,20 @@ func TestManifestFeatureTokens(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"xdrive":          "0004-vless-xdrive.patch",
-		"chain":           "0006-chain-group.patch",
-		"mldsa65":         "0007-reality-mldsa65-verify.patch",
-		"pin-list":        "0009-tls-pin-and-name-lists.patch",
-		"ech-xray":        "0010-ech-xray-forms.patch",
-		"desync":          "0017-direct-desync.patch",
-		"desync-udp":      "0019-desync-dns-udp.patch",
-		"desync-auto":     "0020-desync-auto-diagnostics.patch",
-		"desync-outbound": "0023-desync-outbound.patch",
-		"transfer-test":   "0025-proxy-transfer-test.patch",
+		"xdrive":             "0004-vless-xdrive.patch",
+		"chain":              "0006-chain-group.patch",
+		"mldsa65":            "0007-reality-mldsa65-verify.patch",
+		"pin-list":           "0009-tls-pin-and-name-lists.patch",
+		"ech-xray":           "0010-ech-xray-forms.patch",
+		"desync":             "0017-direct-desync.patch",
+		"desync-udp":         "0019-desync-dns-udp.patch",
+		"desync-auto":        "0020-desync-auto-diagnostics.patch",
+		"desync-outbound":    "0023-desync-outbound.patch",
+		"transfer-test":      "0025-proxy-transfer-test.patch",
+		"fingerprint-policy": "0047-client-fingerprint-policy.patch",
+		"failed-connections": "0048-failed-connections.patch",
+		"transfer-check":     "0049-transfer-health-check.patch",
+		"provider-fallback":  "0050-provider-fallback-urls.patch",
 	}
 	for f, file := range want {
 		if byFeature[f] != file {

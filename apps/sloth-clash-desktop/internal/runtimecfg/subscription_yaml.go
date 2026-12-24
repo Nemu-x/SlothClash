@@ -97,6 +97,7 @@ var canonicalRuntimeKeyOrder = []string{
 	// SlothClash core keys (core patch 0003) — see slothRuntimeKeys.
 	"reality-mlkem",
 	"reality-client-version",
+	"client-fingerprint-policy", // core patch 0047
 	// Inbound listener APIs (mihomo's modern way to expose multiple inbounds
 	// without bouncing the global `mixed-port`). These go between hosts and
 	// the routing payload because they are "what the core listens on" rather
@@ -123,10 +124,11 @@ var canonicalRuntimeKeyOrder = []string{
 // the upstream-coverage guard skips them and separately fails if mihomo ever
 // declares a key of the same name (its semantics would then have to be checked).
 var slothRuntimeKeys = []string{
-	"reality-mlkem",          // patch 0003
-	"reality-client-version", // patch 0003
-	"tcp-connect-timeout",    // patch 0013 (Citrus)
-	"geox-sha256",            // patch 0027 (Citrus)
+	"reality-mlkem",             // patch 0003
+	"reality-client-version",    // patch 0003
+	"client-fingerprint-policy", // patch 0047
+	"tcp-connect-timeout",       // patch 0013 (Citrus)
+	"geox-sha256",               // patch 0027 (Citrus)
 }
 
 // reorderTopLevelMapping rewrites the top-level key sequence of a

@@ -7,11 +7,13 @@ export {
   Disconnect,
   EnsureTunReady,
   GetCoreBuild,
+  GetFingerprintStatus,
   GetTunStatus,
   SetMode,
   SetTrafficMode,
   SetTrafficSettings,
   SetConnectionSettings,
+  SetFingerprintSettings,
   SetRealitySettings,
   SetTunSettings,
 } from '../../wailsjs/go/main/App'

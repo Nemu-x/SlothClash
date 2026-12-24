@@ -67,6 +67,7 @@ geox-url:
     geoip: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
     geosite: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
 reality-mlkem: auto
+client-fingerprint-policy: modern
 proxies:
     - client-fingerprint: chrome
       name: Region A [vless - xhttp reality]

@@ -77,6 +77,7 @@ dns:
 geodata-mode: true
 geo-auto-update: false
 reality-mlkem: auto
+client-fingerprint-policy: modern
 proxies:
     - alterId: 0
       cipher: auto

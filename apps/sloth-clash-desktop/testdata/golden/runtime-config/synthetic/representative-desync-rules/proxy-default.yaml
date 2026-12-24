@@ -48,6 +48,7 @@ geodata-mode: true
 geo-auto-update: true
 geo-update-interval: 72
 reality-mlkem: auto
+client-fingerprint-policy: modern
 proxies:
     - cipher: aes-128-gcm
       name: n1

@@ -6,7 +6,7 @@ MetaCubeX release tag plus a short series of patches kept in
 there must not be one: a patch that is no longer small enough to rebase in minutes is a sign to
 get it into mihomo or drop it.
 
-Settings → Info shows which core a build carries (`mihomo v1.19.36 + 46 SlothClash patches`)
+Settings → Info shows which core a build carries (`mihomo v1.19.36 + 47 SlothClash patches`)
 with links to the patches and to this page.
 
 ## Where the core comes from
@@ -1164,6 +1164,23 @@ The idea of a client-side policy is ClashFest's (`59890f11`); the code is new. T
 `config`, `hub/route`.
 
 mihomo: none claimed. Delete when mihomo's own generic names are current.
+
+### 0048 Failed connections
+
+A connection whose outbound could not be dialled never enters `/connections`. The tunnel records it
+once its retries are over, for TCP and UDP; a `REJECT` rule is not a failure.
+
+```text
+GET    /connections/failed    {"failedTotal":3,"connections":[{"id":…,"metadata":…,"chains":[…],"rule":…,"error":…}]}
+DELETE /connections/failed    204, clears the records and the counter
+```
+
+`/connections` gains `failedTotal`. The history is a ring of 256 records in memory only. An error is
+cut to 512 bytes and redacted like the warnings of 0035, the inbound user name is dropped. The
+feature token is `failed-connections`.
+
+The endpoint follows Rerowros/veles (`02c91175`); the rest of its API is not taken. Tests:
+`tunnel/statistic`, `tunnel`, `hub/route`. mihomo: none claimed.
 
 ### What else Rerowros/veles changes
 

@@ -199,6 +199,11 @@
       "file": "0047-client-fingerprint-policy.patch",
       "sha256": "02f647a14d04a377f6869a78b257d52e1649347ad7c095dee8beca439cef1146",
       "feature": "fingerprint-policy"
+    },
+    {
+      "file": "0048-failed-connections.patch",
+      "sha256": "1675695a07a63ac823b86cc2329e7e1bd3fca7b9ea3ee5aa6a2a3547db4f5d69",
+      "feature": "failed-connections"
     }
   ],
   "assets": {

@@ -109,6 +109,7 @@ export const FEATURE_ORDER = [
   'desync-outbound',
   'transfer-test',
   'fingerprint-policy',
+  'failed-connections',
 ]
 
 /** The feature tokens of the manifest's series, in FEATURE_ORDER. */

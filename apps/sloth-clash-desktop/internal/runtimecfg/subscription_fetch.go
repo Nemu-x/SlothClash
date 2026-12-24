@@ -87,7 +87,7 @@ func FetchSubscriptionBody(ctx context.Context, rawURL string, ageKey string, cl
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, HideSubscriptionURL(err, req.URL)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

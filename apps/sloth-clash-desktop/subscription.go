@@ -223,6 +223,7 @@ func fetchSubscriptionPeekHeaders(ctx context.Context, norm, userAgent string, c
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		err = runtimecfg.HideSubscriptionURL(err, req.URL)
 		out.LastError = err.Error()
 		return out, err
 	}

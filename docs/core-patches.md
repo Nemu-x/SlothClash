@@ -1243,6 +1243,17 @@ error, so geo rules are never skipped silently.
 
 Tests: `component/geodata`. mihomo: none claimed.
 
+### 0052 Desync voice binding: other peers
+
+0021 keeps one local UDP port for a voice call. It also put other traffic of the same client socket
+on that port and refused packets it could not place. A packet to another peer, one that is not
+voice, and one over the binding's limits now get a socket of their own, as without the binding; a
+new SSRC keeps the port. The probe gains `ownSockets` and `fallbacks`. The profile probe of 0022 now
+goes through `hosts` and reaches a UDP peer like a live connection.
+
+Ported from getmikan/Citrus#239 (`2d33a5d1`); the `hosts` part follows `2a564b1b`. Tests:
+`adapter/outbound`, `hub/route`. mihomo: none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

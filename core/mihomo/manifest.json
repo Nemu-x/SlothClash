@@ -218,6 +218,10 @@
     {
       "file": "0051-atomic-geodata-download.patch",
       "sha256": "d65a6c7ef1b3d2f05841e0bd7cab34f18345ac18e8341c4a641f8754d996f052"
+    },
+    {
+      "file": "0052-desync-binding-peers.patch",
+      "sha256": "1ee4352e09b4334d9406c2aa950aa1446573600212d80ee1d0a1c9d6b39b76c1"
     }
   ],
   "assets": {

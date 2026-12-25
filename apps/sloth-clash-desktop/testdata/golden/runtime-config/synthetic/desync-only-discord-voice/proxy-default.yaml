@@ -137,12 +137,6 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
-      name: SLOTH-DESYNC-DISCORD-s9b0f45579d
-      reject-quic: true
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
-      dns-fallback: true
       name: SLOTH-DESYNC-DISCORD-se00f908f95
       reject-quic: true
       split: "1"
@@ -220,14 +214,6 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
-      disorder: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-DISCORD-s6519de7964
-      reject-quic: true
-      split: "1"
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
       dns-fallback: true
       fake:
         prefix: -1
@@ -265,6 +251,20 @@ proxies:
       reject-quic: true
       split: "1"
       type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
 proxy-groups:
     - _sloth-desync-managed: true
       default-selected: SLOTH-DESYNC-DISCORD-UDP-uebdba14699
@@ -289,7 +289,6 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s1855283037
         - SLOTH-DESYNC-DISCORD-sf0976f29b4
         - SLOTH-DESYNC-DISCORD-s554e5bf206
-        - SLOTH-DESYNC-DISCORD-s9b0f45579d
         - SLOTH-DESYNC-DISCORD-se00f908f95
         - SLOTH-DESYNC-DISCORD-saac5e9ce30
         - SLOTH-DESYNC-DISCORD-se37a819919
@@ -301,11 +300,12 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s13ab09bb4d
         - SLOTH-DESYNC-DISCORD-scacee1fcd5
         - SLOTH-DESYNC-DISCORD-s4797c0aa21
-        - SLOTH-DESYNC-DISCORD-s6519de7964
         - SLOTH-DESYNC-DISCORD-sbdf889895a
         - SLOTH-DESYNC-DISCORD-s6aafd402a0
         - SLOTH-DESYNC-DISCORD-s6fae1e8a40
         - SLOTH-DESYNC-DISCORD-s63fc503aca
+        - SLOTH-DESYNC-DISCORD-s9b0f45579d
+        - SLOTH-DESYNC-DISCORD-s6519de7964
         - PASS
       type: select
 rules:

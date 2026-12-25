@@ -92,7 +92,7 @@ func Strategies(caps dlib.Capabilities) []Strategy {
 	}
 	reasons := map[string]string{}
 	allowed := Allowed(caps)
-	_, skipped := presets.Filter(TCPPresets(), allowed)
+	_, skipped := presets.Filter(presets.TCP(), allowed)
 	_, skippedUDP := presets.FilterUDP(presets.UDP(), allowed)
 	for _, s := range append(skipped, skippedUDP...) {
 		reasons[s.Name] = s.Reason
@@ -105,7 +105,7 @@ func Strategies(caps dlib.Capabilities) []Strategy {
 		out = append(out, Strategy{ID: id, Name: name, Protocol: protocol, Kind: kind, Variant: variants[kind],
 			Description: description, Available: !missing, Reason: reason, Tried: tried[id]})
 	}
-	for _, p := range TCPPresets() {
+	for _, p := range presets.TCP() {
 		if p.Name == presets.BaselineName {
 			continue
 		}

@@ -1,0 +1,273 @@
+SlothClash core patch 0061: support-x25519mlkem768: false means never.
+
+An explicit false was read like an absent key, so the policy "on" and the
+adaptive choice (0002, 0030) could still offer the X25519MLKEM768 key share. The
+key now has three states: absent (the policy decides, as before), true (always)
+and false (never: no policy, no learned verdict, no probe changes it, and its
+handshakes teach the others nothing).
+
+Authentication and the verification of the certificate are not touched.
+
+Tests: component/tls (the choice, and the ClientHello on the wire under every
+policy), adapter (the parser keeps false apart from an absent key).
+
+diff --git a/adapter/outbound/reality.go b/adapter/outbound/reality.go
+index ba055c62..31d14116 100644
+--- a/adapter/outbound/reality.go
++++ b/adapter/outbound/reality.go
+@@ -20,7 +20,9 @@ type RealityOptions struct {
+ 	// Mldsa65Verify is Xray's mldsa65Verify (share link `pqv`), ClashFest core patch 0006.
+ 	Mldsa65Verify string `proxy:"mldsa65-verify,omitempty"`
+ 
+-	SupportX25519MLKEM768 bool `proxy:"support-x25519mlkem768,omitempty"`
++	// SupportX25519MLKEM768 is unset (the core decides, 0002), true (always
++	// offer the hybrid key share) or false (never, SlothClash 0061).
++	SupportX25519MLKEM768 *bool `proxy:"support-x25519mlkem768,omitempty"`
+ 	// MLKEMClientFingerprint replaces client-fingerprint for the handshakes
+ 	// that offer X25519MLKEM768 (SlothClash 0031); empty keeps client-fingerprint.
+ 	MLKEMClientFingerprint string `proxy:"mlkem-client-fingerprint,omitempty"`
+diff --git a/adapter/parser_mlkem_test.go b/adapter/parser_mlkem_test.go
+new file mode 100644
+index 00000000..6479c023
+--- /dev/null
++++ b/adapter/parser_mlkem_test.go
+@@ -0,0 +1,38 @@
++package adapter
++
++import (
++	"encoding/base64"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/common/structure"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// SlothClash core patch 0061: the parser keeps an explicit false apart from an
++// absent key.
++func TestParseRealityMLKEMTristate(t *testing.T) {
++	on, off := true, false
++	for name, tc := range map[string]struct {
++		value any
++		want  *bool
++	}{
++		"absent": {nil, nil}, "true": {true, &on}, "false": {false, &off},
++		"zero": {0, &off},
++	} {
++		t.Run(name, func(t *testing.T) {
++			m := map[string]any{"public-key": base64.RawURLEncoding.EncodeToString(append(make([]byte, 31), 9))}
++			if name != "absent" {
++				m["support-x25519mlkem768"] = tc.value
++			}
++			var o outbound.RealityOptions
++			decoder := structure.NewDecoder(structure.Option{TagName: "proxy", WeaklyTypedInput: true, KeyReplacer: structure.DefaultKeyReplacer})
++			require.NoError(t, decoder.Decode(m, &o))
++			config, err := o.Parse()
++			require.NoError(t, err)
++			assert.Equal(t, tc.want, config.SupportX25519MLKEM768)
++		})
++	}
++}
+diff --git a/component/tls/reality.go b/component/tls/reality.go
+index 4bda18ef..083c6cbf 100644
+--- a/component/tls/reality.go
++++ b/component/tls/reality.go
+@@ -46,7 +46,9 @@ type RealityConfig struct {
+ 	// REALITY certificate (reality-opts.mldsa65-verify, ClashFest core patch 0006).
+ 	Mldsa65Verify *mldsa.PublicKey
+ 
+-	SupportX25519MLKEM768 bool
++	// SupportX25519MLKEM768 is the proxy's own choice about the hybrid key
++	// share; nil leaves it to the policy (SlothClash 0061).
++	SupportX25519MLKEM768 *bool
+ 
+ 	// MLKEMFingerprint replaces the configured client fingerprint for a
+ 	// handshake that offers X25519MLKEM768 (reality-opts.mlkem-client-fingerprint,
+@@ -59,7 +61,7 @@ type RealityConfig struct {
+ }
+ 
+ // RealityMLKEMPolicy decides whether the REALITY ClientHello offers the
+-// X25519MLKEM768 key share when the proxy itself does not force it with
++// X25519MLKEM768 key share when the proxy itself does not say so with
+ // support-x25519mlkem768. Xray servers are split by generation: builds before
+ // 2025 do not accept a hybrid ClientHello, builds from 26.9.8 on do not accept a
+ // classic one, and the server never announces which it is. Either way the
+@@ -129,8 +131,8 @@ func realityChooseMLKEM(key string, config *RealityConfig) (mlkem bool, adaptive
+ // answered, one attempt uses the other share. Its success pins it; its failure
+ // is a stale report and changes nothing.
+ func realityChooseMLKEMProbe(key string, config *RealityConfig) (mlkem bool, adaptive bool, probe bool) {
+-	if config.SupportX25519MLKEM768 {
+-		return true, false, false
++	if own := config.SupportX25519MLKEM768; own != nil {
++		return *own, false, false // before the policy, never probed, nothing learned
+ 	}
+ 	switch GetRealityMLKEMPolicy() {
+ 	case RealityMLKEMOn:
+diff --git a/component/tls/reality_mlkem_memo_test.go b/component/tls/reality_mlkem_memo_test.go
+index 4a113b30..1d7e24ce 100644
+--- a/component/tls/reality_mlkem_memo_test.go
++++ b/component/tls/reality_mlkem_memo_test.go
+@@ -18,7 +18,11 @@ func realityMemoTestConfig(t *testing.T, force bool) *RealityConfig {
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	return &RealityConfig{PublicKey: key.PublicKey(), SupportX25519MLKEM768: force}
++	config := &RealityConfig{PublicKey: key.PublicKey()}
++	if force {
++		config.SupportX25519MLKEM768 = &force
++	}
++	return config
+ }
+ 
+ func TestRealityMLKEMMemoLearnsPerServer(t *testing.T) {
+diff --git a/component/tls/reality_mlkem_strict_test.go b/component/tls/reality_mlkem_strict_test.go
+new file mode 100644
+index 00000000..90ef2dbf
+--- /dev/null
++++ b/component/tls/reality_mlkem_strict_test.go
+@@ -0,0 +1,112 @@
++package tls
++
++import (
++	"context"
++	"net"
++	"testing"
++	"time"
++
++	utls "github.com/metacubex/utls"
++)
++
++// SlothClash core patch 0061: an explicit support-x25519mlkem768: false is
++// never overridden, whatever the policy, the memo and the failures say.
++func TestRealityMLKEMExplicitOff(t *testing.T) {
++	ResetRealityMLKEMMemo()
++	defer func() {
++		ResetRealityMLKEMMemo()
++		SetRealityMLKEMPolicy(RealityMLKEMAuto)
++		SetRealityMLKEMFirst(false)
++	}()
++	off := false
++	config := realityMemoTestConfig(t, false)
++	config.SupportX25519MLKEM768 = &off
++	addr := fakeAddr("203.0.113.9:443")
++	key := addr.String() + "|" + string(config.PublicKey.Bytes())
++
++	// another proxy of the same server learned that it wants the hybrid share,
++	// and has a probe due
++	realityReportMLKEM(key, true, true, addr)
++	SetRealityMLKEMFirst(true)
++	for _, policy := range []RealityMLKEMPolicy{RealityMLKEMAuto, RealityMLKEMOn, RealityMLKEMOff} {
++		SetRealityMLKEMPolicy(policy)
++		for i := 0; i < 2*realityMemoFlipAfter; i++ {
++			if mlkem, adaptive, probe := realityChooseMLKEMProbe(key, config); mlkem || adaptive || probe {
++				t.Fatalf("policy %d: (%v, %v, %v), want classic, not adaptive, no probe", policy, mlkem, adaptive, probe)
++			}
++			realityReportSilent(key, true, addr)
++		}
++	}
++
++	// it does not touch what the unset proxies learned
++	SetRealityMLKEMPolicy(RealityMLKEMAuto)
++	config.SupportX25519MLKEM768 = nil
++	realityReportMLKEM(key, true, true, addr)
++	if mlkem, adaptive := realityChooseMLKEM(key, config); !mlkem || !adaptive {
++		t.Fatalf("unset = (%v, %v), want the learned hybrid share", mlkem, adaptive)
++	}
++}
++
++// The ClientHello on the wire: no hybrid share with false, under every policy
++// and with a post-quantum fingerprint, over several failed handshakes.
++func TestRealityMLKEMExplicitOffOnTheWire(t *testing.T) {
++	ResetRealityMLKEMMemo()
++	defer func() { ResetRealityMLKEMMemo(); SetRealityMLKEMPolicy(RealityMLKEMAuto) }()
++	hello := func(config *RealityConfig) (hybrid bool) {
++		client, server := net.Pipe()
++		defer client.Close()
++		defer server.Close()
++		_ = server.SetDeadline(time.Now().Add(10 * time.Second))
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			fingerprint, _ := GetFingerprint("chrome")
++			_, _ = GetRealityConn(context.Background(), client, fingerprint, "example.com", config)
++		}()
++		head := make([]byte, 5)
++		if _, err := readFull(server, head); err != nil {
++			t.Fatal(err)
++		}
++		body := make([]byte, int(head[3])<<8|int(head[4]))
++		if _, err := readFull(server, body); err != nil {
++			t.Fatal(err)
++		}
++		_ = server.Close()
++		<-done
++		parsed := utls.UnmarshalClientHello(body)
++		if parsed == nil {
++			t.Fatal("no ClientHello")
++		}
++		for _, share := range parsed.KeyShares {
++			hybrid = hybrid || share.Group == utls.X25519MLKEM768
++		}
++		return hybrid
++	}
++	off, on := false, true
++	config := realityMemoTestConfig(t, false)
++	for _, policy := range []RealityMLKEMPolicy{RealityMLKEMAuto, RealityMLKEMOn, RealityMLKEMOff} {
++		SetRealityMLKEMPolicy(policy)
++		config.SupportX25519MLKEM768 = &off
++		for i := 0; i <= realityMemoFlipAfter; i++ {
++			if hello(config) {
++				t.Fatalf("policy %d, handshake %d: false sent X25519MLKEM768", policy, i)
++			}
++		}
++		config.SupportX25519MLKEM768 = &on
++		if !hello(config) {
++			t.Fatalf("policy %d: true sent no X25519MLKEM768", policy)
++		}
++	}
++}
++
++func readFull(conn net.Conn, p []byte) (int, error) {
++	n := 0
++	for n < len(p) {
++		m, err := conn.Read(p[n:])
++		n += m
++		if err != nil {
++			return n, err
++		}
++	}
++	return n, nil
++}
+diff --git a/listener/inbound/vless_test.go b/listener/inbound/vless_test.go
+index d83df33e..9de95afc 100644
+--- a/listener/inbound/vless_test.go
++++ b/listener/inbound/vless_test.go
+@@ -373,7 +373,7 @@ func TestInboundVless_Reality(t *testing.T) {
+ 	})
+ 	t.Run("X25519MLKEM768", func(t *testing.T) {
+ 		outboundOptions := outboundOptions
+-		outboundOptions.RealityOpts.SupportX25519MLKEM768 = true
++		outboundOptions.RealityOpts.SupportX25519MLKEM768 = &mlkemOn
+ 		testInboundVless(t, inboundOptions, outboundOptions)
+ 		t.Run("xtls-rprx-vision", func(t *testing.T) {
+ 			outboundOptions := outboundOptions
+@@ -383,6 +383,8 @@ func TestInboundVless_Reality(t *testing.T) {
+ 	})
+ }
+ 
++var mlkemOn = true
++
+ func TestInboundVless_Reality_Grpc(t *testing.T) {
+ 	inboundOptions := inbound.VlessOption{
+ 		RealityConfig: inbound.RealityConfig{
+@@ -407,7 +409,7 @@ func TestInboundVless_Reality_Grpc(t *testing.T) {
+ 	testInboundVless(t, inboundOptions, outboundOptions)
+ 	t.Run("X25519MLKEM768", func(t *testing.T) {
+ 		outboundOptions := outboundOptions
+-		outboundOptions.RealityOpts.SupportX25519MLKEM768 = true
++		outboundOptions.RealityOpts.SupportX25519MLKEM768 = &mlkemOn
+ 		testInboundVless(t, inboundOptions, outboundOptions)
+ 	})
+ }

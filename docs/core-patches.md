@@ -214,7 +214,7 @@ fails (measured 2026-11-02 against 24.12.31 with a hybrid hello and 26.10.29 wit
 `tlsC.SetRealityMLKEMPolicy` (Auto / On / Off). In Auto the outcome is remembered per server
 address and public key: classic first, flip after one failure, pin after one success, flip again
 after three failures of a pinned verdict (servers get upgraded). A per-proxy
-`support-x25519mlkem768: true` still forces the hybrid share.
+`support-x25519mlkem768: true` still forces the hybrid share, `false` rules it out (0061).
 
 Only that signal moves the memo: a handshake counts as failed when the server sent a certificate
 chain and it was not the REALITY one. Dial and DNS errors (they happen before the handshake),
@@ -1418,6 +1418,24 @@ Without `fallback-urls` nothing else changes: that includes `size-limit`, which 
 After getmikan/Citrus#242 (`cab8034f`), which holds back `Authorization`, `Proxy-Authorization` and
 `Cookie`. Tests: `component/resource`, `adapter/provider`, `rules/provider`. mihomo: none claimed.
 Delete with 0050.
+
+### 0061 REALITY: `support-x25519mlkem768: false` means never
+
+An explicit `false` was read like an absent key, so `reality-mlkem: on` and the adaptive choice (0002,
+0030) could still offer the hybrid key share. The key now has three states:
+
+| `support-x25519mlkem768` | X25519MLKEM768 key share |
+|---|---|
+| absent | the policy decides, adaptively by default, as before |
+| `true` | always |
+| `false` | never: no policy, no learned verdict and no probe changes it |
+
+A server that requires the hybrid share (Xray 26.9.8 and later) refuses a node with `false`; remove the
+key to let the core choose. Such a node teaches the others nothing about the server. Authentication and
+the check of the certificate are the same in all three.
+
+Tests: `component/tls` (the choice, and the ClientHello on the wire under every policy), `adapter`.
+mihomo: none claimed. Delete with 0002.
 
 ### What else Rerowros/veles changes
 

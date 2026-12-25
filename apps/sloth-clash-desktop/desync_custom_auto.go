@@ -391,7 +391,7 @@ func (a *App) calibrateDesyncCustom(ctx context.Context, lease uint64, network, 
 	rotated := append(append([]desync.Candidate{}, candidates[startAt:]...), candidates[:startAt]...)
 	trial, cancel := context.WithTimeout(ctx, budget)
 	winner, err := chooseDesyncTCP(trial, targets, rotated, probe, func(c desync.Candidate, i int, e error, d time.Duration) {
-		if trial.Err() != nil {
+		if trial.Err() != nil || desyncFakeBusy(e) {
 			return
 		}
 		plan.tried++

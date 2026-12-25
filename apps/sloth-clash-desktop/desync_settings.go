@@ -232,20 +232,34 @@ func probeDesyncOutbound(ctx context.Context, endpoint, secret, route, target st
 // failure reason and to fail a status outside the expected range (a stock core
 // ignores it and reports the latency, the core's own answer by default).
 func probeDesyncOutboundMode(ctx context.Context, endpoint, secret, route, target string, mode desyncProbeMode) (int, error) {
+	hello := desyncBrowserHello
+	if plain, small := strings.CutSuffix(target, desyncSmallHello); small {
+		target, hello = plain, desyncCompactHello
+	}
 	if target == desyncVideoTarget {
-		return probeDesyncVideo(ctx, endpoint, secret, route)
+		return probeDesyncVideo(ctx, endpoint, secret, route, hello)
 	}
 	spec, known := desyncProbeSpecs[target]
 	if !known || mode != desyncProbeStrict {
 		spec = desyncProbeSpec{expected: mode.expected()}
 	}
-	result, err := desyncTransfer(ctx, endpoint, secret, route, target, spec)
+	result, err := desyncTransfer(ctx, endpoint, secret, route, target, hello, spec)
 	return result.Delay, err
 }
 
 // desyncBrowserHello is the ClientHello of the probes. What passes a filter
 // with Go's hello may not pass with the one browsers send (core patch 0055).
 const desyncBrowserHello = "chrome155"
+
+// desyncCompactHello is a ClientHello that fits one packet (about 665 bytes),
+// as sent by programs without a post-quantum key share. A filter reads the
+// server name of such a hello even where a browser's, which takes two packets,
+// gets past it.
+const desyncCompactHello = "firefox120"
+
+func desyncHelloCoreSupported() bool {
+	return desyncTransferCoreSupported() && embeddedCoreHas("transfer-hello")
+}
 
 // desyncTransferResult is the core's answer to a passed probe.
 type desyncTransferResult struct {
@@ -270,7 +284,7 @@ func (e *desyncTransferError) Error() string {
 }
 
 // desyncTransfer makes one probe of target through route.
-func desyncTransfer(ctx context.Context, endpoint, secret, route, target string, spec desyncProbeSpec) (desyncTransferResult, error) {
+func desyncTransfer(ctx context.Context, endpoint, secret, route, target, hello string, spec desyncProbeSpec) (desyncTransferResult, error) {
 	var result desyncTransferResult
 	q := url.Values{"url": {target}, "timeout": {"10000"}, "expected": {spec.expected}}
 	path := "/proxies/" + url.PathEscape(route) + "/delay?" + q.Encode() + "&detail=1"
@@ -280,8 +294,8 @@ func desyncTransfer(ctx context.Context, endpoint, secret, route, target string,
 		if spec.minBytes > 0 {
 			q.Set("min-bytes", strconv.Itoa(spec.minBytes))
 		}
-		if embeddedCoreHas("transfer-hello") {
-			q.Set("fingerprint", desyncBrowserHello)
+		if desyncHelloCoreSupported() {
+			q.Set("fingerprint", hello)
 			if spec.timeout > 0 {
 				q.Set("timeout", strconv.FormatInt(spec.timeout.Milliseconds(), 10))
 			}

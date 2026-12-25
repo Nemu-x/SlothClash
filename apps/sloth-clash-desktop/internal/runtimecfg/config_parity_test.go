@@ -12,6 +12,7 @@ import (
 // verge-parity behavior so a future change can't silently drift.
 func TestConfigParitySubscriptionBlocksPreserved(t *testing.T) {
 	m := runtimecfgtest.RepresentativeFullProfile()
+	m["tun"].(map[string]any)["udp-session-limit"] = 1024
 	if err := finalizeRuntimeConfigPipeline(m, t.TempDir(), 54333, 9097, "secret", "tun", true, true); err != nil {
 		t.Fatalf("pipeline error: %v", err)
 	}
@@ -55,6 +56,9 @@ func TestConfigParitySubscriptionBlocksPreserved(t *testing.T) {
 	}
 	if tun["stack"] != "gvisor" {
 		t.Errorf("tun.stack = %v, want gvisor (forced over subscription)", tun["stack"])
+	}
+	if tun["udp-session-limit"] != 1024 {
+		t.Errorf("tun.udp-session-limit = %v, want 1024 (preserved)", tun["udp-session-limit"])
 	}
 	if tun["enable"] != true {
 		t.Errorf("tun.enable = %v, want true (overwritten to traffic intent)", tun["enable"])

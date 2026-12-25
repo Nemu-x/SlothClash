@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -465,12 +466,30 @@ func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint
 			return fail(ctx.Err())
 		}
 		if !whole || !budgetOver || tried >= len(ordered) {
+			if !desyncInconclusive(err) && a.acceptDesyncBrowserOnly(ctx, lease, endpoint, secret, service, route, ordered, &out) {
+				return out, nil
+			}
 			return fail(err)
 		}
 		if !desyncWait(ctx, desyncSearchBudgetGap) {
 			return fail(ctx.Err())
 		}
 	}
+}
+
+// acceptDesyncBrowserOnly makes the strategy that got furthest the winner of a
+// search nobody won, if all it failed is a small ClientHello: browsers send
+// large ones, so the service works for them. Its first round was the search;
+// this is the second.
+func (a *App) acceptDesyncBrowserOnly(ctx context.Context, lease uint64, endpoint, secret, service, route string, ordered []desync.Candidate, out *desyncSearch) bool {
+	if out.passed < len(desyncBrowserTargets(service)) || desyncTCPCheck(ctx, endpoint, secret, service, out.partial.Name(route)) != nil {
+		return false
+	}
+	out.winner = out.partial
+	// The next search starts with it.
+	at := slices.IndexFunc(ordered, func(c desync.Candidate) bool { return c.ID == out.winner.ID })
+	a.desyncCtl.advanceTCP(lease, service, at, 0, len(ordered), false)
+	return true
 }
 
 func (a *App) calibrateDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, whole bool) (desyncSearch, error) {

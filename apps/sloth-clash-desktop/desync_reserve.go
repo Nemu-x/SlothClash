@@ -99,8 +99,10 @@ func (a *App) confirmDesyncProfile(ctx context.Context, lease uint64, endpoint, 
 	return ctx.Err()
 }
 
+// desyncTCPCheck reports whether service works through proxy for browsers. A
+// route that does is not given up because of a small ClientHello.
 func desyncTCPCheck(ctx context.Context, endpoint, secret, service, proxy string) error {
-	for _, target := range desyncTargets(service) {
+	for _, target := range desyncBrowserTargets(service) {
 		one, cancel := context.WithTimeout(ctx, 6*time.Second)
 		_, err := probeDesyncOutbound(one, endpoint, secret, proxy, target)
 		cancel()

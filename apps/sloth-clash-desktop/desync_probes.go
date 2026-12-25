@@ -48,9 +48,27 @@ var desyncProbeSpecs = map[string]desyncProbeSpec{
 	"https://cdn.discordapp.com/soundboard-sounds/2": {expected: "200", minBytes: desyncVolumeMinBytes},
 }
 
-// desyncTargets are the probe URLs of a service, the cheapest and most telling
-// first: how far a candidate gets also ranks the partly working ones.
+// desyncSmallHello after a target repeats its probe with desyncCompactHello.
+const desyncSmallHello = "#small-hello"
+
+// desyncTargets are the probes of a service, the cheapest and most telling
+// first: how far a candidate gets also ranks the partly working ones. The
+// probes with a small ClientHello are last, so a strategy that fails only them
+// ranks above every other: see acceptDesyncBrowserOnly.
 func desyncTargets(service string) []string {
+	targets := desyncBrowserTargets(service)
+	if !desyncHelloCoreSupported() {
+		return targets // the core would send the same hello twice
+	}
+	if service == "youtube" {
+		return append(targets, targets[0]+desyncSmallHello, desyncVideoTarget+desyncSmallHello)
+	}
+	return append(targets, "https://gateway.discord.gg/"+desyncSmallHello)
+}
+
+// desyncBrowserTargets are the probes with a browser's ClientHello: what has to
+// pass for the service to work.
+func desyncBrowserTargets(service string) []string {
 	if service == "youtube" {
 		return []string{
 			"https://www.youtube.com/generate_204",
@@ -111,8 +129,8 @@ func desyncVideoHost(mapping string) string {
 // The server's name is derived, so not reaching it (no such name, no answer at
 // its address) is not held against the strategy. A connection that is made and
 // then broken is.
-func probeDesyncVideo(ctx context.Context, endpoint, secret, route string) (int, error) {
-	first, err := desyncTransfer(ctx, endpoint, secret, route, desyncVideoMapping, desyncProbeSpecs[desyncVideoMapping])
+func probeDesyncVideo(ctx context.Context, endpoint, secret, route, hello string) (int, error) {
+	first, err := desyncTransfer(ctx, endpoint, secret, route, desyncVideoMapping, hello, desyncProbeSpecs[desyncVideoMapping])
 	if err != nil {
 		return 0, err
 	}
@@ -122,7 +140,7 @@ func probeDesyncVideo(ctx context.Context, endpoint, secret, route string) (int,
 	}
 	// Any answer will do: the certificate was verified. The core's own timeout
 	// has to end it, since only the core knows whether there was a connection.
-	_, err = desyncTransfer(ctx, endpoint, secret, route, "https://"+host+"/generate_204", desyncProbeSpec{expected: "200-499", timeout: desyncVideoTimeout})
+	_, err = desyncTransfer(ctx, endpoint, secret, route, "https://"+host+"/generate_204", hello, desyncProbeSpec{expected: "200-499", timeout: desyncVideoTimeout})
 	var failed *desyncTransferError
 	if errors.As(err, &failed) && !failed.Connected {
 		err = nil

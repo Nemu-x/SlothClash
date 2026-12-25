@@ -1044,7 +1044,7 @@ finalmask:
 ```
 
 - `tcp`: `header-custom`, `fragment`, `sudoku`, `xmc`. `fragment` runs on `component/fragment`
-  (0032); per-piece `lengths` / `delays` lists of more than one entry are refused.
+  (0032); per-piece `lengths` / `delays` lists work since 0058.
 - `udp`: `noise`, `header-custom`, `sudoku`, `udphop`, `xdns`; used only by `type: vless`,
   `network: xhttp` with `alpn: [h3]`.
 
@@ -1102,6 +1102,8 @@ Not ported: VLESS over mKCP with the UDP chain (Prizrak `7583dd0a`), xdns DoH re
 mihomo: none claimed. Delete when mihomo ships finalmask.
 
 ### 0045 finalmask: the compact xdns spelling
+
+**An error since 0058**, which explains why; what follows describes the wire.
 
 `<domain>[:<method>]+udp://<server>` resolvers and `<domain>[:<method>]` zones, as the first Xray
 xdns (v26.1.31 to v26.9.9) and the panels of that time write them, with that client's wire (DNSTT
@@ -1340,6 +1342,30 @@ up to 1.6 % of the first connections are not recognised (Nemu-x/desync#27).
 
 Ported from getmikan/Citrus#252 (`c8933861`). Tests: `adapter/outbound`, on the wire on Linux. mihomo:
 none claimed.
+
+### 0058 finalmask: stricter and sturdier masks
+
+- `header-custom`: sizes, operations, variables and metadata are checked when the config is read; the
+  state per peer is bounded; the standalone exchange repeats a lost request and gives up after 2 s;
+  `Close` releases a waiting read or write.
+- `noise`: the pause between noise packets holds back one peer, not all of them.
+- `udphop`: `intervalRemote` alone changes the remote port; `remote-ports` also takes `443,20000-30000`;
+  a datagram that does not fit the buffer is skipped.
+- `xdns`: `Close` ends a dial of a resolver, which takes 5 s at most, read deadlines work, the fragment table is bounded by age, and settings whose answers cannot
+  hold a QUIC packet are an error.
+- `fragment`: a length and a delay per piece.
+
+**The compact xdns spelling of 0045 is an error now.** It carries at most 223 bytes per datagram and
+QUIC starts with 1200, so no connection could come up. The proxy loads and refuses to dial with a message
+that shows the current spelling, as every unusable `finalmask` block does (0044).
+
+Checked against Xray-core 26.12.22 in both directions, except `xmc`: Xray changed its format in that
+release, so `xmc` works with Xray up to 26.11.9 only. `xicmp` stays refused.
+
+Ported from getmikan/Citrus, branch `feat/finalmask` (`0409af6b`, `a5dd3771`, `498aebbe`, `e71b1b30`).
+Not taken: refusing unknown keys and empty lists, which load today. Tests: `transport/finalmask/...`,
+`component/fragment`, `adapter` (with `XRAY_BINARY` also against a live Xray). mihomo: none claimed.
+Delete with 0044.
 
 ### What else Rerowros/veles changes
 

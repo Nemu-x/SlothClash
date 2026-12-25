@@ -243,6 +243,10 @@
     {
       "file": "0057-desync-redial.patch",
       "sha256": "96dd0ab1192034f653918172c6256ca6a9840e99bd018d0e02079453ed3d6272"
+    },
+    {
+      "file": "0058-finalmask-hardening.patch",
+      "sha256": "eaf36630869b1aea041aa0a61bbe4564003f035d5694bd677d36df76b3d32aec"
     }
   ],
   "assets": {

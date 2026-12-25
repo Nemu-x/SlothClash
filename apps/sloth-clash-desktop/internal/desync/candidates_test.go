@@ -44,6 +44,11 @@ func presetID(t *testing.T, name string) string {
 			return p.ID()
 		}
 	}
+	for _, s := range desync.Strategies(desynctest.Windows()) {
+		if s.Name == name { // the app's own
+			return s.ID
+		}
+	}
 	t.Fatalf("no preset %s", name)
 	return ""
 }
@@ -69,6 +74,7 @@ func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 				want = append(want, p.Name)
 			}
 		}
+		want = append(want, "disorder-sni-pieces") // the app's own, last where it is no lead
 		// Discord: a record split, then the decoys that carry its data where a
 		// split does not, then the catalog order.
 		var leads, rest []string
@@ -89,11 +95,11 @@ func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 			t.Fatalf("%s custom = %v", tc.os, got)
 		}
 		youtube := presetNames(desync.Candidates("youtube", tc.caps))
-		if !slices.Equal(youtube[:3], []string{"tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}) || len(youtube) != len(want) {
+		if !slices.Equal(youtube[:4], []string{"disorder-sni-pieces", "tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}) || len(youtube) != len(want) {
 			t.Fatalf("%s youtube = %v", tc.os, youtube)
 		}
-		if len(want)+len(tc.missing) != 24 {
-			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 24 transformations", tc.os, len(want), len(tc.missing))
+		if len(want)+len(tc.missing) != 24+1 {
+			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 24 transformations, the app one", tc.os, len(want), len(tc.missing))
 		}
 		for _, name := range tc.missing {
 			for _, have := range want {
@@ -196,7 +202,7 @@ func TestProxyIsDesyncOutbound(t *testing.T) {
 		}
 	}
 	yt := desync.Candidates("youtube", caps)[0].Proxy("SLOTH-DESYNC-YOUTUBE")
-	if fmt.Sprint(yt) != fmt.Sprintf("map[%s:true disorder:true dns-fallback:true name:SLOTH-DESYNC-YOUTUBE-%s reject-quic:true split:1 tlsrec:6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s type:desync]", desync.ManagedKey, presetID(t, "tlsrec-dense-disorder-1")) {
+	if fmt.Sprint(yt) != fmt.Sprintf("map[%s:true disorder:true dns-fallback:true name:SLOTH-DESYNC-YOUTUBE-%s reject-quic:true split:1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s type:desync]", desync.ManagedKey, presetID(t, "disorder-sni-pieces")) {
 		t.Fatalf("youtube lead = %v", yt)
 	}
 }
@@ -388,6 +394,28 @@ func TestDenseStrategies(t *testing.T) {
 		}
 		if !cut {
 			t.Errorf("%s keeps %s in one record", host.name, host.blocked)
+		}
+	}
+}
+
+// A winner is cached by its ID, so the one of the app's own preset may not
+// change, here or when the library takes the preset over.
+func TestSNIPieces(t *testing.T) {
+	const id = "s003d2d920f"
+	for _, caps := range []dlib.Capabilities{desynctest.Windows(), desynctest.Linux(), desynctest.Darwin()} {
+		first := desync.Candidates("youtube", caps)[0]
+		if first.Preset != "disorder-sni-pieces" || first.ID != id {
+			t.Fatalf("%s: YouTube starts with %s (%s)", caps.OS, first.Preset, first.ID)
+		}
+		cache := []desync.CacheEntry{{Network: "n", Discord: id, Updated: time.Now().Unix()}}
+		if got := desync.Ordered("discord", caps, desync.CachedSelection(cache, "n", "discord"))[0]; got.ID != id {
+			t.Fatalf("%s: the cached winner is not tried first but %s", caps.OS, got.Preset)
+		}
+	}
+	none := dlib.Capabilities{OS: "plan9", Unsupported: map[string]string{}}
+	for _, c := range desync.Candidates("youtube", none) {
+		if c.ID == id {
+			t.Fatal("generated without hop limits")
 		}
 	}
 }

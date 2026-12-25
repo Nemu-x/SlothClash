@@ -1,0 +1,877 @@
+SlothClash core patch 0060: fallback-urls check the answer and keep the tokens.
+
+Until now (0050) any answer with a body ended the search, and every header went
+to every address.
+
+- The next address is tried also after a document that does not parse, an HTML
+  page, a rule file without rules, a subscription without usable proxies, and an
+  answer over size-limit. Only an accepted document reaches the cache file and
+  sets subscription-userinfo.
+- An address on another scheme, host or port than url gets of the configured
+  headers only User-Agent, Accept, Accept-Language, Cache-Control and Pragma. A
+  token or a device ID may have any name, so this is a list of what is sent, not
+  of what is held back.
+- A redirect to another origin is treated the same way, and no provider sends
+  the Referer there, which would name the subscription's address.
+- url has one whole timeout, the fallback addresses share the rest of the three,
+  so one that hangs does not keep the last from being tried.
+
+Without fallback-urls nothing else changes.
+
+After getmikan/Citrus#242 (cab8034f), which holds back Authorization,
+Proxy-Authorization and Cookie only.
+
+Tests: component/resource, adapter/provider, rules/provider.
+
+diff --git a/adapter/provider/parser_fallback_test.go b/adapter/provider/parser_fallback_test.go
+index dc0a7c6f..1df0438e 100644
+--- a/adapter/provider/parser_fallback_test.go
++++ b/adapter/provider/parser_fallback_test.go
+@@ -92,3 +92,38 @@ func TestParseProxyProviderWithoutFallbackHasNoLastURL(t *testing.T) {
+ 	require.NoError(t, err)
+ 	assert.NotContains(t, string(body), "lastUrl")
+ }
++
++// An address that answers 200 without usable proxies is skipped, and does not
++// set the subscription info (SlothClash core patch 0060).
++func TestParseProxyProviderFallbackOnInvalidSubscription(t *testing.T) {
++	for name, answer := range map[string]string{
++		"no proxies field": "message: subscription expired\n",
++		"empty proxies":    "proxies: []\n",
++		"JSON error":       `{"error":"not found"}`,
++		"HTML page":        "<!DOCTYPE html><html><body>sign in</body></html>",
++		"unusable proxy":   "proxies:\n  - {name: a, type: no-such-type, server: 127.0.0.1, port: 1080}\n",
++	} {
++		t.Run(name, func(t *testing.T) {
++			C.SetHomeDir(t.TempDir())
++			main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.Header().Set("subscription-userinfo", "upload=1; download=1; total=1; expire=1")
++				_, _ = w.Write([]byte(answer))
++			}))
++			defer main.Close()
++			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.Header().Set("subscription-userinfo", "upload=10; download=20; total=300; expire=0")
++				_, _ = w.Write([]byte("proxies:\n  - {name: b, type: socks5, server: 127.0.0.1, port: 1080}\n"))
++			}))
++			defer backup.Close()
++			p, err := ParseProxyProvider("sub", map[string]any{
++				"type": "http", "url": main.URL, "fallback-urls": []any{backup.URL}, "path": "./proxies/sub.yaml",
++			}, nil)
++			require.NoError(t, err)
++			defer p.(*ProxySetProvider).Close()
++			require.NoError(t, p.Initial())
++			require.Len(t, p.Proxies(), 1)
++			assert.Equal(t, "b", p.Proxies()[0].Name())
++			assert.Equal(t, &SubscriptionInfo{Upload: 10, Download: 20, Total: 300}, p.(*ProxySetProvider).subscriptionInfo)
++		})
++	}
++}
+diff --git a/component/http/http.go b/component/http/http.go
+index 7e304f4e..761acca6 100644
+--- a/component/http/http.go
++++ b/component/http/http.go
+@@ -2,6 +2,7 @@ package http
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"io"
+ 	"net"
+ 	URL "net/url"
+@@ -92,6 +93,15 @@ func httpRequest(ctx context.Context, url, method string, header map[string][]st
+ 	}
+ 
+ 	client := http.Client{Transport: transport}
++	if opt.onRedirect != nil { // SlothClash core patch 0060
++		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
++			if len(via) >= 10 { // the default, which this replaces
++				return errors.New("stopped after 10 redirects")
++			}
++			opt.onRedirect(req, via[0])
++			return nil
++		}
++	}
+ 	return client.Do(req)
+ }
+ 
+@@ -101,6 +111,7 @@ type option struct {
+ 	specialProxy string
+ 	dialer       C.Dialer
+ 	caOption     ca.Option
++	onRedirect   func(req, first *http.Request)
+ }
+ 
+ func WithSpecialProxy(name string) Option {
+@@ -109,6 +120,14 @@ func WithSpecialProxy(name string) Option {
+ 	}
+ }
+ 
++// WithOnRedirect calls f with every request that follows a redirect of first,
++// before it is sent (SlothClash core patch 0060).
++func WithOnRedirect(f func(req, first *http.Request)) Option {
++	return func(opt *option) {
++		opt.onRedirect = f
++	}
++}
++
+ func WithDialer(dialer C.Dialer) Option {
+ 	return func(opt *option) {
+ 		opt.dialer = dialer
+diff --git a/component/resource/fallback_test.go b/component/resource/fallback_test.go
+new file mode 100644
+index 00000000..50c77dc0
+--- /dev/null
++++ b/component/resource/fallback_test.go
+@@ -0,0 +1,293 @@
++package resource
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"net/http"
++	URL "net/url"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/log"
++
++	mhttp "github.com/metacubex/http"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// SlothClash core patch 0060. The cases follow getmikan/Citrus#242.
++
++// newFallbackFetcher takes documents that start with "ok".
++func newFallbackFetcher(t *testing.T, timeout time.Duration, sizeLimit int64, header map[string][]string, urls ...string) (*Fetcher[string], *HTTPVehicle) {
++	t.Helper()
++	v := NewHTTPVehicle(urls[0], filepath.Join(t.TempDir(), "p"), "", header, timeout, sizeLimit, WithFallbackURLs("test", urls[1:]))
++	f := NewFetcher("test", 0, v, nil, func(buf []byte) (string, error) {
++		if !bytes.HasPrefix(buf, []byte("ok")) {
++			return "", errors.New("does not parse")
++		}
++		return string(buf), nil
++	}, nil)
++	t.Cleanup(func() { _ = f.Close() })
++	return f, v
++}
++
++// Whatever is wrong with an answer, the next address is asked, and only a
++// document that was accepted reaches the file.
++func TestFallbackMovesOn(t *testing.T) {
++	for name, url := range map[string]string{
++		"refused":     closedURL(t),
++		"status":      newMirror(t, status(502, "ok")).URL,
++		"stray 304":   newMirror(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(304) }).URL,
++		"empty":       newMirror(t, status(200, "")).URL,
++		"not parsing": newMirror(t, status(200, "garbage")).URL,
++		"over limit":  newMirror(t, status(200, "ok"+strings.Repeat("x", 63))).URL,
++		"truncated": newMirror(t, func(w http.ResponseWriter, _ *http.Request) {
++			w.Header().Set("Content-Length", "60")
++			_, _ = w.Write([]byte("ok"))
++		}).URL,
++		"html":          newMirror(t, status(200, "\n<!DOCTYPE html><html>blocked</html>")).URL,
++		"redirect loop": newMirror(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/again", 302) }).URL,
++	} {
++		t.Run(name, func(t *testing.T) {
++			backup, unused := newMirror(t, status(200, "ok backup")), newMirror(t, status(200, "ok unused"))
++			f, v := newFallbackFetcher(t, 5*time.Second, 64, nil, url, backup.URL, unused.URL)
++			got, same, err := f.Update()
++			require.NoError(t, err)
++			assert.False(t, same)
++			assert.Equal(t, "ok backup", got)
++			assert.Zero(t, unused.hits.Load())
++			assert.Equal(t, backup.URL, v.LastURL())
++			saved, err := os.ReadFile(v.Path())
++			require.NoError(t, err)
++			assert.Equal(t, "ok backup", string(saved))
++			assert.Zero(t, f.backoff.Attempt())
++		})
++	}
++}
++
++// A body of exactly size-limit bytes is whole.
++func TestFallbackSizeLimitIsInclusive(t *testing.T) {
++	body := "ok" + strings.Repeat("x", 62)
++	main, backup := newMirror(t, status(200, body)), newMirror(t, status(200, "ok backup"))
++	f, _ := newFallbackFetcher(t, 5*time.Second, 64, nil, main.URL, backup.URL)
++	got, _, err := f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, body, got)
++}
++
++// The main address is tried first on every update.
++func TestFallbackReturnsToMain(t *testing.T) {
++	var up atomic.Bool
++	main := newMirror(t, func(w http.ResponseWriter, _ *http.Request) {
++		if up.Load() {
++			_, _ = w.Write([]byte("ok main"))
++			return
++		}
++		_, _ = w.Write([]byte("garbage"))
++	})
++	backup := newMirror(t, status(200, "ok backup"))
++	f, _ := newFallbackFetcher(t, 5*time.Second, 0, nil, main.URL, backup.URL)
++	got, _, err := f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, "ok backup", got)
++	up.Store(true)
++	got, _, err = f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, "ok main", got)
++	assert.EqualValues(t, 1, backup.hits.Load())
++}
++
++// When no document is accepted the file and the loaded document stay, one
++// failed attempt is counted, and neither the error nor the log has a secret.
++func TestFallbackAllInvalid(t *testing.T) {
++	var broken atomic.Bool
++	main := newMirror(t, func(w http.ResponseWriter, _ *http.Request) {
++		if broken.Load() {
++			_, _ = w.Write([]byte("garbage"))
++			return
++		}
++		_, _ = w.Write([]byte("ok first"))
++	})
++	backup := newMirror(t, status(200, "<html></html>"))
++	f, v := newFallbackFetcher(t, 5*time.Second, 0, map[string][]string{"X-Key": {"secret-header"}},
++		main.URL+"/secret-path?token=secret-query", strings.Replace(backup.URL, "://", "://user:secret-pass@", 1)+"/secret-path2")
++	_, _, err := f.Update()
++	require.NoError(t, err)
++
++	broken.Store(true)
++	sub := log.Subscribe()
++	defer log.UnSubscribe(sub)
++	_, _, err = f.Update()
++	require.Error(t, err)
++	assert.EqualValues(t, 1, f.backoff.Attempt())
++	assert.NotContains(t, err.Error(), "secret")
++	assert.Contains(t, err.Error(), main.URL+": does not parse")
++	assert.Contains(t, err.Error(), backup.URL+": the answer is an HTML page")
++	select {
++	case event := <-sub:
++		assert.Contains(t, event.Payload, "trying "+backup.URL)
++		assert.NotContains(t, event.Payload, "secret")
++	case <-time.After(5 * time.Second):
++		t.Error("no log line")
++	}
++	saved, err := os.ReadFile(v.Path())
++	require.NoError(t, err)
++	assert.Equal(t, "ok first", string(saved))
++}
++
++// Only the scheme, host and port of the main address get the headers that may
++// hold a token or a device ID, whatever their name and spelling.
++func TestFallbackHeaders(t *testing.T) {
++	var same, other atomic.Value
++	main := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++		same.Store(r.Header.Clone())
++		w.WriteHeader(500)
++	})
++	foreign := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++		other.Store(r.Header.Clone())
++		_, _ = w.Write([]byte("ok"))
++	})
++	secrets := []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Hwid", "Private-Token"}
++	header := map[string][]string{"User-Agent": {"ua"}, "accept-language": {"ru"}, "authorization": {"s"}}
++	for _, k := range secrets[1:] {
++		header[k] = []string{"s"}
++	}
++	f, _ := newFallbackFetcher(t, 5*time.Second, 0, header, main.URL, main.URL+"/same-host", foreign.URL)
++	_, _, err := f.Update()
++	require.NoError(t, err)
++	assert.EqualValues(t, 2, main.hits.Load())
++	for _, k := range secrets {
++		assert.Equal(t, "s", same.Load().(http.Header).Get(k), k)
++		assert.Empty(t, other.Load().(http.Header).Get(k), k)
++	}
++	assert.Equal(t, "ua", other.Load().(http.Header).Get("User-Agent"))
++	assert.Equal(t, "ru", other.Load().(http.Header).Get("Accept-Language"))
++	assert.Len(t, header, len(secrets)+2, "the configured headers must not change")
++}
++
++// A redirect to another place takes no secrets there, be it from the main url or
++// from another address of its host.
++func TestFallbackRedirectHeaders(t *testing.T) {
++	for _, fallback := range []bool{true, false} {
++		var same, other atomic.Value
++		foreign := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++			other.Store(r.Header.Clone())
++			_, _ = w.Write([]byte("ok"))
++		})
++		main := newMirror(t, func(w http.ResponseWriter, r *http.Request) {
++			if r.URL.Path == "/moved" {
++				same.Store(r.Header.Clone())
++				http.Redirect(w, r, foreign.URL, http.StatusFound)
++				return
++			}
++			http.Redirect(w, r, "/moved", http.StatusFound)
++		})
++		header := map[string][]string{"User-Agent": {"ua"}, "Authorization": {"s"}, "X-Hwid": {"s"}, "Cookie": {"s=1"}}
++		urls := []string{main.URL + "/sub/TOKEN"}
++		if fallback {
++			urls = append(urls, foreign.URL+"/unused")
++		}
++		f, _ := newFallbackFetcher(t, 5*time.Second, 0, header, urls...)
++		_, _, err := f.Update()
++		require.NoError(t, err)
++		require.NotNil(t, other.Load())
++		assert.Equal(t, "s", same.Load().(http.Header).Get("X-Hwid"), "the same host gets everything")
++		got := other.Load().(http.Header)
++		assert.Empty(t, got.Get("Referer"))
++		assert.Equal(t, "ua", got.Get("User-Agent"))
++		if fallback {
++			for _, k := range []string{"Authorization", "X-Hwid", "Cookie"} {
++				assert.Empty(t, got.Get(k), k)
++			}
++		} else {
++			assert.Equal(t, "s", got.Get("X-Hwid"), "as before without fallback-urls")
++		}
++	}
++}
++
++func TestUpgraded(t *testing.T) {
++	for to, want := range map[string]bool{
++		"https://sub.example/b": true, "https://sub.example:443/b": true,
++		"https://sub.example:8443/b": false, "https://evil.test/": false, "http://sub.example/b": false,
++	} {
++		a, _ := URL.Parse("http://sub.example/a")
++		b, _ := URL.Parse(to)
++		assert.Equal(t, want, upgraded(a, b), to)
++	}
++}
++
++func TestSameOrigin(t *testing.T) {
++	const main = "https://sub.example/a?token=1"
++	for url, want := range map[string]bool{
++		"https://sub.example/b": true, "HTTPS://Sub.Example/b": true,
++		"http://sub.example/a": false, "https://sub.example:8443/a": false,
++		"https://sub.example.evil.test/a": false, "https://sub.example@evil.test/a": false,
++		"https://a.sub.example/a": false,
++	} {
++		assert.Equal(t, want, sameOrigin(url, main), url)
++	}
++}
++
++// inRead (subscription-userinfo) sees only the answer that is used.
++func TestFallbackInReadAcceptedOnly(t *testing.T) {
++	info := func(v, body string) http.HandlerFunc {
++		return func(w http.ResponseWriter, _ *http.Request) {
++			w.Header().Set("subscription-userinfo", v)
++			_, _ = w.Write([]byte(body))
++		}
++	}
++	main, backup := newMirror(t, info("bad", "garbage")), newMirror(t, info("good", "ok"))
++	f, v := newFallbackFetcher(t, 5*time.Second, 0, nil, main.URL, backup.URL)
++	var seen []string
++	v.SetInRead(func(r *mhttp.Response) { seen = append(seen, r.Header.Get("subscription-userinfo")) })
++	_, _, err := f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, []string{"good"}, seen)
++}
++
++// The ETag of an answer that was refused must not make its address say 304
++// for a document that is not loaded.
++func TestFallbackRefusedAnswerETag(t *testing.T) {
++	withETag(t)
++	main := newMirror(t, etagHandler(`"bad"`, "garbage"))
++	backup := newMirror(t, etagHandler(`"good"`, "ok backup"))
++	f, _ := newFallbackFetcher(t, 5*time.Second, 0, nil, main.URL+"/refused", backup.URL+"/refused")
++	got, _, err := f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, "ok backup", got)
++	_, same, err := f.Update() // the main address is asked without a tag, the mirror answers 304
++	require.NoError(t, err)
++	assert.True(t, same)
++	assert.EqualValues(t, 2, main.hits.Load())
++	assert.EqualValues(t, 2, backup.hits.Load())
++}
++
++func TestFallbackStopsOnClose(t *testing.T) {
++	entered := make(chan struct{}, 1)
++	hang := newMirror(t, func(_ http.ResponseWriter, r *http.Request) { entered <- struct{}{}; <-r.Context().Done() })
++	backup := newMirror(t, status(200, "ok backup"))
++	f, _ := newFallbackFetcher(t, 30*time.Second, 0, nil, hang.URL, backup.URL)
++	go func() { <-entered; _ = f.Close() }()
++	_, _, err := f.Update()
++	assert.ErrorContains(t, err, context.Canceled.Error())
++	assert.Zero(t, backup.hits.Load())
++}
++
++func TestFallbackCheck(t *testing.T) {
++	main, backup := newMirror(t, status(200, "ok empty")), newMirror(t, status(200, "ok full"))
++	f, _ := newFallbackFetcher(t, 5*time.Second, 0, nil, main.URL, backup.URL)
++	f.SetFallbackCheck(func(s string) error {
++		if s == "ok empty" {
++			return errors.New("empty")
++		}
++		return nil
++	})
++	got, _, err := f.Update()
++	require.NoError(t, err)
++	assert.Equal(t, "ok full", got)
++}
+diff --git a/component/resource/fetcher.go b/component/resource/fetcher.go
+index 464af2e7..cd887964 100644
+--- a/component/resource/fetcher.go
++++ b/component/resource/fetcher.go
+@@ -35,6 +35,8 @@ type Fetcher[V any] struct {
+ 	watcher      *fswatch.Watcher
+ 	loadBufMutex sync.Mutex
+ 	backoff      slowdown.Backoff
++	// fallbackCheck, see SetFallbackCheck
++	fallbackCheck func(V) error
+ }
+ 
+ func (f *Fetcher[V]) Name() string {
+@@ -114,6 +116,9 @@ func (f *Fetcher[V]) Initial() (V, error) {
+ }
+ 
+ func (f *Fetcher[V]) Update() (V, bool, error) {
++	if vehicle, ok := f.vehicle.(*HTTPVehicle); ok && vehicle.HasFallback() {
++		return f.updateWithFallback(vehicle)
++	}
+ 	buf, hash, err := f.vehicle.Read(f.ctx, f.hash)
+ 	if err != nil {
+ 		f.backoff.AddAttempt() // add a failed attempt to backoff
+@@ -122,11 +127,56 @@ func (f *Fetcher[V]) Update() (V, bool, error) {
+ 	return f.loadBuf(buf, hash, f.vehicle.Type() != P.File)
+ }
+ 
++// updateWithFallback is Update for a vehicle with fallback addresses: a
++// document that does not parse, or that the content check refuses, moves on to
++// the next address like a failed download (SlothClash core patch 0060).
++func (f *Fetcher[V]) updateWithFallback(vehicle *HTTPVehicle) (V, bool, error) {
++	var contents V
++	parsed := false
++	f.loadBufMutex.Lock()
++	oldHash := f.hash
++	f.loadBufMutex.Unlock()
++	buf, hash, err := vehicle.ReadAccepted(f.ctx, oldHash, func(buf []byte, hash utils.HashType) error {
++		f.loadBufMutex.Lock()
++		defer f.loadBufMutex.Unlock()
++		if buf == nil || f.hash.Equal(hash) { // unchanged
++			return nil
++		}
++		v, err := f.parser(buf)
++		if err == nil && f.fallbackCheck != nil {
++			err = f.fallbackCheck(v)
++		}
++		if err == nil {
++			contents, parsed = v, true
++		}
++		return err
++	})
++	if err != nil {
++		f.backoff.AddAttempt() // one failed attempt, however many addresses
++		return lo.Empty[V](), false, err
++	}
++	return f.loadParsed(buf, hash, true, func() (V, error) {
++		if parsed {
++			return contents, nil
++		}
++		return f.parser(buf) // f.hash has changed since the check above
++	})
++}
++
++// SetFallbackCheck sets a check of a parsed document that decides, with
++// fallback addresses only, whether to take it or to try the next address.
++func (f *Fetcher[V]) SetFallbackCheck(check func(V) error) { f.fallbackCheck = check }
++
+ func (f *Fetcher[V]) SideUpdate(buf []byte) (V, bool, error) {
+ 	return f.loadBuf(buf, utils.MakeHash(buf), true)
+ }
+ 
+ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (V, bool, error) {
++	return f.loadParsed(buf, hash, updateFile, func() (V, error) { return f.parser(buf) })
++}
++
++// loadParsed is loadBuf with the parsing of buf left to parse.
++func (f *Fetcher[V]) loadParsed(buf []byte, hash utils.HashType, updateFile bool, parse func() (V, error)) (V, bool, error) {
+ 	f.loadBufMutex.Lock()
+ 	defer f.loadBufMutex.Unlock()
+ 
+@@ -144,7 +194,7 @@ func (f *Fetcher[V]) loadBuf(buf []byte, hash utils.HashType, updateFile bool) (
+ 		return lo.Empty[V](), true, nil
+ 	}
+ 
+-	contents, err := f.parser(buf)
++	contents, err := parse()
+ 	if err != nil {
+ 		f.backoff.AddAttempt() // add a failed attempt to backoff
+ 		return lo.Empty[V](), false, err
+diff --git a/component/resource/vehicle.go b/component/resource/vehicle.go
+index f34cf387..9867204a 100644
+--- a/component/resource/vehicle.go
++++ b/component/resource/vehicle.go
+@@ -1,6 +1,7 @@
+ package resource
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -99,15 +100,15 @@ type HTTPVehicle struct {
+ 	inRead    func(response *http.Response)
+ 	provider  P.ProxyProvider
+ 
+-	// fallbackURLs are tried in order after url, each with a timeout of
+-	// its own; name is the provider they belong to, for the log.
++	// fallbackURLs are tried in order after url, see ReadAccepted; name is
++	// the provider they belong to, for the log.
+ 	fallbackURLs []string
+ 	name         string
+ 	lastURL      atomic.Value // string, the address that answered last
+ }
+ 
+-// maxFallbackURLs bounds the addresses one read may try: each has a timeout
+-// of its own, and a provider is read again on its next interval anyway.
++// maxFallbackURLs bounds the addresses one read may try: a provider is read
++// again on its next interval anyway.
+ const maxFallbackURLs = 8
+ 
+ // fallbackBudget is how many timeouts of a single address a read over all
+@@ -175,7 +176,7 @@ func reason(err error) error {
+ 	if errors.As(err, &urlErr) {
+ 		return mihomoHttp.RedactURLs(urlErr.Err)
+ 	}
+-	return err
++	return mihomoHttp.RedactURLs(err)
+ }
+ 
+ func (h *HTTPVehicle) Url() string {
+@@ -223,39 +224,148 @@ func (h *HTTPVehicle) SetInRead(fn func(response *http.Response)) {
+ }
+ 
+ func (h *HTTPVehicle) Read(ctx context.Context, oldHash utils.HashType) (buf []byte, hash utils.HashType, err error) {
+-	if len(h.fallbackURLs) == 0 {
+-		return h.readURL(ctx, h.url, oldHash, false)
++	if h.HasFallback() {
++		return h.ReadAccepted(ctx, oldHash, func([]byte, utils.HashType) error { return nil })
+ 	}
+-	// One read may take fallbackBudget timeouts at most: providers are read
+-	// while a config is applied, and a list of dead mirrors must not hold it.
+-	ctx, cancel := context.WithTimeout(ctx, fallbackBudget*h.timeout)
+-	defer cancel()
++	buf, hash, resp, err := h.readURL(ctx, h.url, h.header, oldHash, h.timeout)
++	if resp != nil && h.inRead != nil {
++		h.inRead(resp)
++	}
++	return buf, hash, err
++}
++
++// HasFallback reports whether the vehicle has fallback addresses.
++func (h *HTTPVehicle) HasFallback() bool { return len(h.fallbackURLs) > 0 }
++
++// ReadAccepted reads from the first address that works: one that answers with
++// a success status and a complete body that accept takes. accept gets what Read
++// returns; for an unchanged resource (304) that is no body and oldHash.
++//
++// The main address may use one whole timeout, the fallback addresses share the
++// rest of fallbackBudget timeouts: providers are read while a config is applied,
++// so a list of dead mirrors must not hold it, and one that hangs must not keep
++// the last one from being tried.
++//
++// SlothClash core patch 0060, after getmikan/Citrus#242 (cab8034f).
++func (h *HTTPVehicle) ReadAccepted(ctx context.Context, oldHash utils.HashType, accept func(buf []byte, hash utils.HashType) error) ([]byte, utils.HashType, error) {
+ 	urls := append([]string{h.url}, h.fallbackURLs...)
++	deadline := time.Now().Add(fallbackBudget * h.timeout)
+ 	reasons := make([]string, 0, len(urls))
+ 	for i, url := range urls {
+-		buf, hash, err = h.readURL(ctx, url, oldHash, true)
++		timeout := h.timeout
++		if i > 0 {
++			if share := time.Until(deadline) / time.Duration(len(urls)-i); share < timeout {
++				timeout = share
++			}
++		}
++		buf, hash, resp, err := h.readURL(ctx, url, h.headerFor(url), oldHash, timeout)
++		if err == nil && resp.StatusCode != http.StatusNotModified {
++			switch {
++			case len(buf) == 0: // a blocked mirror often answers 200 with nothing
++				err = errors.New("empty response")
++			case looksLikeHTML(buf):
++				err = errors.New("the answer is an HTML page")
++			}
++		}
++		if err == nil {
++			err = accept(buf, hash)
++		}
+ 		if err == nil {
++			// only the answer that is used may set the subscription info
++			if h.inRead != nil {
++				h.inRead(resp)
++			}
+ 			h.lastURL.Store(url)
+-			return
++			return buf, hash, nil
+ 		}
+-		reasons = append(reasons, fmt.Sprintf("%s: %s", logURL(url), reason(err)))
+-		if ctx.Err() != nil {
++		why := reason(err)
++		reasons = append(reasons, fmt.Sprintf("%s: %s", logURL(url), why))
++		if ctx.Err() != nil { // the provider was closed
+ 			break
+ 		}
+ 		if i+1 < len(urls) {
+-			log.Warnln("[Provider] %s: %s did not answer (%s), trying %s", h.name, logURL(url), reason(err), logURL(urls[i+1]))
++			log.Warnln("[Provider] %s: %s failed (%s), trying %s", h.name, logURL(url), why, logURL(urls[i+1]))
+ 		}
+ 	}
+-	return nil, utils.HashType{}, fmt.Errorf("no address answered: %s", strings.Join(reasons, "; "))
++	return nil, utils.HashType{}, fmt.Errorf("no address worked: %s", strings.Join(reasons, "; "))
+ }
+ 
+-// readURL reads one address with a timeout of its own. With fallback
+-// addresses, inRead sees only the response that answered; a lone address
+-// keeps showing it every response, as before.
+-func (h *HTTPVehicle) readURL(ctx context.Context, url string, oldHash utils.HashType, fallback bool) (buf []byte, hash utils.HashType, err error) {
+-	ctx, cancel := context.WithTimeout(ctx, h.timeout)
++// mirrorHeaders are the configured headers another host than that of the main
++// url gets. The others may carry a token or a device ID under any name
++// (Authorization, Cookie, X-Api-Key, X-HWID), so only these are sent there.
++var mirrorHeaders = map[string]bool{
++	"User-Agent":      true,
++	"Accept":          true,
++	"Accept-Language": true,
++	"Cache-Control":   true,
++	"Pragma":          true,
++}
++
++// headerFor returns the configured headers for a request to url: all of them
++// for the scheme, host and port of the main url, otherwise only mirrorHeaders.
++func (h *HTTPVehicle) headerFor(url string) http.Header {
++	if sameOrigin(url, h.url) {
++		return h.header
++	}
++	header := make(http.Header)
++	for k, v := range h.header {
++		if mirrorHeaders[http.CanonicalHeaderKey(k)] {
++			header[k] = v
++		}
++	}
++	return header
++}
++
++// onRedirect keeps what is secret from an address that a redirect leads to: the
++// url that was asked, whose token may be in its path, and with fallback-urls every header
++// but mirrorHeaders. A change to https on the same host is no other place.
++func (h *HTTPVehicle) onRedirect(req, first *http.Request) {
++	if sameOrigin(req.URL.String(), first.URL.String()) || upgraded(first.URL, req.URL) {
++		return
++	}
++	req.Header.Del("Referer")
++	if !h.HasFallback() {
++		return
++	}
++	for k := range req.Header {
++		if !mirrorHeaders[http.CanonicalHeaderKey(k)] && k != "If-None-Match" {
++			delete(req.Header, k)
++		}
++	}
++}
++
++// upgraded reports whether b is a on https, both on their default ports.
++func upgraded(a, b *URL.URL) bool {
++	return a.Scheme == "http" && b.Scheme == "https" && strings.EqualFold(a.Hostname(), b.Hostname()) &&
++		(a.Port() == "" || a.Port() == "80") && (b.Port() == "" || b.Port() == "443")
++}
++
++func sameOrigin(a, b string) bool {
++	if a == b {
++		return true
++	}
++	ua, errA := URL.Parse(a)
++	ub, errB := URL.Parse(b)
++	return errA == nil && errB == nil && ua.Host != "" &&
++		strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
++}
++
++// looksLikeHTML finds a login or block page sent with status 200, which a text
++// rule list would take for rules.
++func looksLikeHTML(buf []byte) bool {
++	buf = bytes.TrimSpace(bytes.TrimPrefix(buf, []byte("\xef\xbb\xbf")))
++	if len(buf) > 14 {
++		buf = buf[:14]
++	}
++	buf = bytes.ToLower(buf)
++	return bytes.HasPrefix(buf, []byte("<!doctype html")) || bytes.HasPrefix(buf, []byte("<html"))
++}
++
++// readURL reads one address. The response is returned, its body closed,
++// whenever there was one, for its status and headers.
++func (h *HTTPVehicle) readURL(ctx context.Context, url string, header http.Header, oldHash utils.HashType, timeout time.Duration) (buf []byte, hash utils.HashType, resp *http.Response, err error) {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
+ 	defer cancel()
+-	header := h.header
+ 	setIfNoneMatch := false
+ 	if etag && oldHash.IsValid() {
+ 		etagWithHash := cachefile.Cache().GetETagWithHash(url)
+@@ -269,40 +379,32 @@ func (h *HTTPVehicle) readURL(ctx context.Context, url string, oldHash utils.Has
+ 			setIfNoneMatch = true
+ 		}
+ 	}
+-	resp, err := mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy))
++	resp, err = mihomoHttp.HttpRequest(ctx, url, http.MethodGet, header, nil, mihomoHttp.WithSpecialProxy(h.proxy), mihomoHttp.WithOnRedirect(h.onRedirect))
+ 	if err != nil {
+-		return
++		return nil, hash, nil, err
+ 	}
+ 	defer resp.Body.Close()
+ 
+-	if h.inRead != nil && !fallback {
+-		h.inRead(resp)
+-	}
+-
+ 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+ 		if setIfNoneMatch && resp.StatusCode == http.StatusNotModified {
+-			if h.inRead != nil && fallback {
+-				h.inRead(resp)
+-			}
+-			return nil, oldHash, nil
++			return nil, oldHash, resp, nil
+ 		}
+-		err = errors.New(resp.Status)
+-		return
++		return nil, hash, resp, errors.New(resp.Status)
+ 	}
+ 	var reader io.Reader = resp.Body
+ 	if h.sizeLimit > 0 {
+-		reader = io.LimitReader(reader, h.sizeLimit)
++		limit := h.sizeLimit
++		if h.HasFallback() {
++			limit++ // to tell a body over the limit, which another address may not have
++		}
++		reader = io.LimitReader(reader, limit)
+ 	}
+ 	buf, err = io.ReadAll(reader)
+ 	if err != nil {
+-		return
++		return nil, hash, resp, err
+ 	}
+-	if fallback && len(buf) == 0 {
+-		// a blocked mirror often answers 200 with nothing: try the next address
+-		return nil, utils.HashType{}, errors.New("empty response")
+-	}
+-	if h.inRead != nil && fallback {
+-		h.inRead(resp)
++	if h.HasFallback() && h.sizeLimit > 0 && int64(len(buf)) > h.sizeLimit {
++		return nil, hash, resp, fmt.Errorf("the answer is over the size-limit of %d bytes", h.sizeLimit)
+ 	}
+ 	hash = utils.MakeHash(buf)
+ 	if etag {
+@@ -312,7 +414,7 @@ func (h *HTTPVehicle) readURL(ctx context.Context, url string, oldHash utils.Has
+ 			Time: time.Now(),
+ 		})
+ 	}
+-	return
++	return buf, hash, resp, nil
+ }
+ 
+ func NewHTTPVehicle(url string, path string, proxy string, header http.Header, timeout time.Duration, sizeLimit int64, options ...HTTPVehicleOption) *HTTPVehicle {
+diff --git a/component/resource/vehicle_test.go b/component/resource/vehicle_test.go
+index ffdda6d2..6eede2e7 100644
+--- a/component/resource/vehicle_test.go
++++ b/component/resource/vehicle_test.go
+@@ -283,7 +283,8 @@ func TestHTTPVehicleEmptyBodyIsAFailure(t *testing.T) {
+ 	assert.Equal(t, "backup", string(buf))
+ }
+ 
+-// All addresses together get fallbackBudget timeouts.
++// All addresses together get fallbackBudget timeouts, and the last one still
++// gets its turn.
+ func TestHTTPVehicleTotalBudget(t *testing.T) {
+ 	timeout := 200 * time.Millisecond
+ 	var urls []string
+@@ -297,7 +298,7 @@ func TestHTTPVehicleTotalBudget(t *testing.T) {
+ 	_, _, err := vehicle(closedURL(t), timeout, urls...).Read(context.Background(), utils.HashType{})
+ 	require.Error(t, err)
+ 	assert.Less(t, time.Since(start), timeout*(maxFallbackURLs-1))
+-	assert.EqualValues(t, 0, mirrors[len(mirrors)-1].hits.Load())
++	assert.EqualValues(t, 1, mirrors[len(mirrors)-1].hits.Load())
+ }
+ 
+ func TestParseFallbackURLsLimit(t *testing.T) {
+diff --git a/rules/provider/parse_test.go b/rules/provider/parse_test.go
+index 5e347b38..423464e6 100644
+--- a/rules/provider/parse_test.go
++++ b/rules/provider/parse_test.go
+@@ -80,3 +80,45 @@ func TestParseRuleProviderBadFallbackURL(t *testing.T) {
+ 		assert.Error(t, err, "%v", urls)
+ 	}
+ }
++
++// An address that answers 200 with something that is no rule set is skipped,
++// in every format (SlothClash core patch 0060).
++func TestParseRuleProviderFallbackOnInvalidRules(t *testing.T) {
++	for name, tc := range map[string]struct{ format, body string }{
++		"yaml without payload":  {"yaml", "message: not found\n"},
++		"yaml, empty payload":   {"yaml", "payload: []\n"},
++		"yaml, not yaml":        {"yaml", "\x00\x01\x02"},
++		"text, comments only":   {"text", "# moved\n"},
++		"text, HTML page":       {"text", "<!doctype html>\n<html><body>sign in</body></html>\n"},
++		"mrs, not a rule set":   {"mrs", "not found"},
++		"mrs, cut in the magic": {"mrs", "\x28\xb5\x2f\xfd"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			C.SetHomeDir(t.TempDir())
++			serve := func(body string) string {
++				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
++				t.Cleanup(s.Close)
++				return s.URL
++			}
++			good, want := "payload:\n  - 'example.org'\n", 1
++			switch tc.format {
++			case "text":
++				good = "example.org\n"
++			case "mrs":
++				good = "" // answers nothing usable either: the read must fail
++			}
++			p, err := ParseRuleProvider("rules", map[string]any{
++				"type": "http", "behavior": "domain", "format": tc.format, "path": "./rule-sets/rules",
++				"url": serve(tc.body), "fallback-urls": []any{serve(good)},
++			}, nil, noBundle)
++			require.NoError(t, err)
++			defer p.(*RuleSetProvider).Close()
++			if good == "" {
++				require.ErrorContains(t, p.Initial(), "no address worked")
++				return
++			}
++			require.NoError(t, p.Initial())
++			assert.Equal(t, want, p.Count())
++		})
++	}
++}
+diff --git a/rules/provider/provider.go b/rules/provider/provider.go
+index 14a4cee8..68e7744a 100644
+--- a/rules/provider/provider.go
++++ b/rules/provider/provider.go
+@@ -144,6 +144,14 @@ func NewRuleSetProvider(name string, behavior P.RuleBehavior, format P.RuleForma
+ 	rp.Fetcher = resource.NewFetcher(name, interval, vehicle, bundleFile, func(bytes []byte) (ruleStrategy, error) {
+ 		return rulesParse(bytes, newStrategy(behavior, parse), format)
+ 	}, onUpdate)
++	rp.Fetcher.SetFallbackCheck(func(strategy ruleStrategy) error {
++		// the parsers skip lines they do not know, so a wrong document often
++		// comes out as an empty rule set rather than as an error
++		if strategy.Count() == 0 {
++			return errNoRules
++		}
++		return nil
++	})
+ 
+ 	wrapper := &RuleSetProvider{
+ 		rp,
+@@ -172,6 +180,7 @@ func newStrategy(behavior P.RuleBehavior, parse common.ParseRuleFunc) ruleStrate
+ var (
+ 	ErrNoPayload     = errors.New("file must have a `payload` field")
+ 	ErrInvalidFormat = errors.New("invalid format")
++	errNoRules       = errors.New("file has no rules")
+ )
+ 
+ func rulesParse(buf []byte, strategy ruleStrategy, format P.RuleFormat) (ruleStrategy, error) {

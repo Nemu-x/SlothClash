@@ -251,6 +251,10 @@
     {
       "file": "0059-tun-udp-session-limit.patch",
       "sha256": "d2136cef3184928f6abd9e0dd79d0705eb6ce80e7995951989beb5f6f7573c11"
+    },
+    {
+      "file": "0060-fallback-urls-strict.patch",
+      "sha256": "26979914285bd64bb5c26f97faed8e4f940e4987a91145c0c7b401be82ed2658"
     }
   ],
   "assets": {

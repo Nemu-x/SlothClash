@@ -111,10 +111,14 @@ func desyncTCPCheck(ctx context.Context, endpoint, secret, service, proxy string
 }
 
 // One failed scheduled check never changes a route. Follow-up checks use fresh
-// connections, are separated in time and remain cancellation bounded.
+// connections, are separated in time and remain cancellation bounded. A busy
+// one proves nothing against the strategy, so it keeps the route too.
 func confirmDesyncTCPFailure(ctx context.Context, check func(context.Context) error, pause func(context.Context) bool) bool {
 	for i := 0; i < 2; i++ {
-		if !pause(ctx) || ctx.Err() != nil || check(ctx) == nil {
+		if !pause(ctx) || ctx.Err() != nil {
+			return false
+		}
+		if err := check(ctx); err == nil || desyncFakeBusy(err) {
 			return false
 		}
 	}

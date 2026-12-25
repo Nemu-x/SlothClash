@@ -1,0 +1,289 @@
+SlothClash core patch 0054: desync v0.3.0, with record-version and fake.hold.
+
+Moves the series from github.com/Nemu-x/desync v0.2.1 to v0.3.0. Existing
+configs need no change. On Linux a decoy now stays in place 20 ms longer, so
+it no longer leaves with the real ClientHello when the packet waits in a local
+queue. On Windows a fake the server does not accept within its timeout closes
+its own connection instead of blocking the fakes of all others, and oob obeys
+deadlines and closing.
+
+type: desync gains two optional keys: record-version ("0x0301" to "0x0304",
+the version in the headers of the records that carry the ClientHello) and
+fake.hold (ms). A position that can cut no ClientHello still loads and is named
+in a warning.
+
+The keys, their limits and their API fields are those of getmikan/Citrus#248
+(886b6c7b).
+
+Tests: adapter/outbound (the options, their limits, the API), hub/route (the
+transfer test reports a full fake queue by name).
+
+diff --git a/adapter/outbound/desync.go b/adapter/outbound/desync.go
+index 8defc90b..e2ffe0ff 100644
+--- a/adapter/outbound/desync.go
++++ b/adapter/outbound/desync.go
+@@ -25,6 +25,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -50,6 +51,7 @@ const (
+ // The library's defaults, shown in the API.
+ const (
+ 	desyncDefaultFakeTimeout      = 3 * time.Second
++	desyncDefaultFakeHold         = 20 * time.Millisecond
+ 	desyncDefaultSplitWaitTimeout = 2 * time.Second
+ )
+ 
+@@ -92,6 +94,9 @@ type DesyncOption struct {
+ 	TLSRec     string `proxy:"tlsrec,omitempty"`
+ 	Split      string `proxy:"split,omitempty"`
+ 	SplitDelay int    `proxy:"split-delay,omitempty"` // milliseconds between split writes
++	// RecordVersion is the version in the headers of the TLS records that
++	// carry the ClientHello, "0x0301" to "0x0304"; empty keeps the client's.
++	RecordVersion string `proxy:"record-version,omitempty"`
+ 	// SplitWait is "sent" or "acked": before each further split piece, wait
+ 	// until the kernel reports the earlier bytes as transmitted or
+ 	// acknowledged. It is never replaced by a timed pause.
+@@ -138,6 +143,10 @@ type DesyncFakeOption struct {
+ 	AutoTTL *DesyncAutoTTLOption `proxy:"auto-ttl,omitempty"`
+ 	Prefix  int                  `proxy:"prefix,omitempty"`  // after record fragmentation; negative counts from the end, 0 = -1
+ 	Timeout int                  `proxy:"timeout,omitempty"` // milliseconds for the native send; 0 = library default (3 s)
++	// Hold is how many milliseconds the fake bytes stay in place after the
++	// kernel reports them sent, since the segment may still wait in a local
++	// queue. Linux and Android; 0 = library default (20 ms).
++	Hold int `proxy:"hold,omitempty"`
+ 	// Decoy ClientHello: another server name (one drawn per connection;
+ 	// '*', '?' and '#' are random), fresh random values, built from the
+ 	// connection's own hello, started at a later byte.
+@@ -233,6 +242,7 @@ func (d *Desync) MarshalJSON() ([]byte, error) {
+ 		"tlsrec":             desyncPositions(o.TLSRec),
+ 		"split":              desyncPositions(o.Split),
+ 		"split-delay":        o.SplitDelay.Milliseconds(),
++		"record-version":     nil,
+ 		"split-wait":         o.SplitWait.String(),
+ 		"split-wait-timeout": int64(0),
+ 		"disorder":           o.Disorder,
+@@ -240,6 +250,9 @@ func (d *Desync) MarshalJSON() ([]byte, error) {
+ 		"random":             nil,
+ 		"fake":               nil,
+ 	}
++	if o.RecordVersion != 0 {
++		tcp["record-version"] = fmt.Sprintf("%#04x", o.RecordVersion)
++	}
+ 	if o.SplitWait != desync.SplitWaitNone || o.Disorder {
+ 		timeout := o.SplitWaitTimeout
+ 		if timeout == 0 {
+@@ -266,11 +279,16 @@ func (d *Desync) MarshalJSON() ([]byte, error) {
+ 		if timeout == 0 {
+ 			timeout = desyncDefaultFakeTimeout
+ 		}
++		hold := fake.Hold
++		if hold == 0 {
++			hold = desyncDefaultFakeHold
++		}
+ 		info := map[string]any{
+ 			"ttl":           fake.TTL,
+ 			"auto-ttl":      nil,
+ 			"prefix":        fake.Prefix,
+ 			"timeout":       timeout.Milliseconds(),
++			"hold":          hold.Milliseconds(),
+ 			"sni":           append([]string{}, fake.SNI...),
+ 			"randomize":     fake.Randomize,
+ 			"from-original": fake.FromOriginal,
+@@ -408,6 +426,13 @@ func (o DesyncOption) tcpOptions(caps desync.Capabilities) (opts desync.Options,
+ 	if opts.Split, err = parseDirectDesyncPositions(o.Split); err != nil {
+ 		return opts, fmt.Errorf("split: %w", err)
+ 	}
++	if o.RecordVersion != "" {
++		v, err := strconv.ParseUint(o.RecordVersion, 0, 16)
++		if err != nil || v < 0x0301 || v > desync.VersionTLS13Record {
++			return opts, fmt.Errorf("record-version must be 0x0301 to 0x0304, not %q", o.RecordVersion)
++		}
++		opts.RecordVersion = uint16(v)
++	}
+ 	if r := o.Random; r != nil {
+ 		opts.Random = &desync.RandomOptions{Seed: r.Seed}
+ 		if opts.Random.TLSRec, err = parseDesyncRandomCuts("tlsrec", r.TLSRec); err != nil {
+@@ -492,10 +517,15 @@ func (o DesyncOption) tcpOptions(caps desync.Capabilities) (opts desync.Options,
+ 		if err != nil {
+ 			return opts, err
+ 		}
++		hold, err := desyncMilliseconds("fake hold", f.Hold, desyncMaxFakeTimeout)
++		if err != nil {
++			return opts, err
++		}
+ 		opts.Fake = &desync.FakeOptions{
+ 			TTL:          f.TTL,
+ 			Prefix:       f.Prefix,
+ 			Timeout:      timeout,
++			Hold:         hold,
+ 			SNI:          f.SNI,
+ 			Randomize:    f.Randomize,
+ 			FromOriginal: f.FromOriginal,
+@@ -517,6 +547,9 @@ func (o DesyncOption) tcpOptions(caps desync.Capabilities) (opts desync.Options,
+ 	if err := opts.Validate(); err != nil {
+ 		return opts, err
+ 	}
++	if inert := opts.InertPositions(); len(inert) > 0 {
++		desyncNote(log.Warnln, "[desync] %s: these positions cut no ClientHello and do nothing: %s", o.Name, strings.Join(inert, ", "))
++	}
+ 	if len(conditional) > 0 {
+ 		desyncNote(log.Infoln, "[desync] %s: %s on %s is verified per connection: a socket that cannot observe its unsent bytes fails the connection before anything is sent",
+ 			o.Name, strings.Join(conditional, ", "), caps.OS)
+@@ -639,7 +672,7 @@ func newDesync(option DesyncOption, caps desync.Capabilities) (*Desync, error) {
+ 		return nil, err
+ 	}
+ 	if !tcp.Enabled() && udp == nil {
+-		return nil, errors.New("set at least one of tlsrec, split, random, fake or udp")
++		return nil, errors.New("set at least one of tlsrec, split, random, record-version, fake or udp")
+ 	}
+ 	direct := &Direct{
+ 		Base: NewBase(BaseOption{
+diff --git a/adapter/outbound/desync_test.go b/adapter/outbound/desync_test.go
+index 81d2d052..327cd926 100644
+--- a/adapter/outbound/desync_test.go
++++ b/adapter/outbound/desync_test.go
+@@ -507,6 +507,11 @@ func TestDesyncOptionValidation(t *testing.T) {
+ 		"udp repeats":           {UDP: &DesyncUDPOption{TTL: 4, Repeats: 17}},
+ 		"udp packets":           {UDP: &DesyncUDPOption{TTL: 4, Packets: 9}},
+ 		"udp negative ttl":      {UDP: &DesyncUDPOption{TTL: -1}},
++		"fake hold negative":    {TLSRec: "1+s", Fake: &DesyncFakeOption{TTL: 4, Hold: -1}},
++		"fake hold long":        {TLSRec: "1+s", Fake: &DesyncFakeOption{TTL: 4, Hold: 3000}},
++		"record-version text":   {RecordVersion: "1.3"},
++		"record-version small":  {RecordVersion: "0x0300"},
++		"record-version large":  {RecordVersion: "0x0305"},
+ 		"udp template":          {UDP: &DesyncUDPOption{TTL: 4, Template: "dns"}},
+ 		"udp sni without quic":  {UDP: &DesyncUDPOption{TTL: 4, SNI: "www.example.com"}},
+ 		"udp bad sni":           {UDP: &DesyncUDPOption{TTL: 4, Template: "quic", SNI: "bad_name"}},
+diff --git a/adapter/outbound/desync_v030_test.go b/adapter/outbound/desync_v030_test.go
+new file mode 100644
+index 00000000..9397b05c
+--- /dev/null
++++ b/adapter/outbound/desync_v030_test.go
+@@ -0,0 +1,44 @@
++package outbound
++
++import (
++	"testing"
++	"time"
++
++	"github.com/Nemu-x/desync"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// SlothClash core patch 0054: the options desync v0.3.0 added. The first two
++// tests are Citrus' (getmikan/Citrus#248).
++
++// The version is enough of a method on its own, and reads the same from a
++// quoted and a plain YAML value (0x0304 is the number 772 there).
++func TestDesyncRecordVersion(t *testing.T) {
++	for _, version := range []string{"0x0304", "772"} {
++		d := newTestDesync(t, DesyncOption{RecordVersion: version})
++		assert.Equal(t, uint16(desync.VersionTLS13Record), d.tcp.RecordVersion)
++		raw, err := d.MarshalJSON()
++		require.NoError(t, err)
++		assert.Contains(t, string(raw), `"record-version":"0x0304"`)
++	}
++}
++
++func TestDesyncFakeHold(t *testing.T) {
++	if !desync.PlatformCapabilities().FakeTCP {
++		t.Skip("no native fake on this OS")
++	}
++	for ms, want := range map[int]string{35: `"hold":35`, 0: `"hold":20`} {
++		d := newTestDesync(t, DesyncOption{TLSRec: "1+s", Fake: &DesyncFakeOption{TTL: 4, Hold: ms}})
++		assert.Equal(t, time.Duration(ms)*time.Millisecond, d.tcp.Fake.Hold)
++		raw, err := d.MarshalJSON()
++		require.NoError(t, err)
++		assert.Contains(t, string(raw), want)
++	}
++}
++
++// A position that cuts nothing loads as before; it is only named in the log.
++func TestDesyncInertPositionLoads(t *testing.T) {
++	d := newTestDesync(t, DesyncOption{Split: "-1", TLSRec: "1+s"})
++	assert.Equal(t, []string{"split -1"}, d.tcp.InertPositions())
++}
+diff --git a/go.mod b/go.mod
+index de94f7ab..49fee4a8 100644
+--- a/go.mod
++++ b/go.mod
+@@ -3,7 +3,7 @@ module github.com/metacubex/mihomo
+ go 1.20
+ 
+ require (
+-	github.com/Nemu-x/desync v0.2.1
++	github.com/Nemu-x/desync v0.3.0
+ 	github.com/bahlo/generic-list-go v0.2.0
+ 	github.com/coreos/go-iptables v0.8.0
+ 	github.com/dlclark/regexp2 v1.12.0
+diff --git a/go.sum b/go.sum
+index 55688946..39a40472 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,5 +1,5 @@
+-github.com/Nemu-x/desync v0.2.1 h1:qPBTgtL7NowYzBSANlG7Q0027ZVUKUkbLZliUL1cV3M=
+-github.com/Nemu-x/desync v0.2.1/go.mod h1:U964vP0G6tv4W1e39flzZVldIZjWDgzFy5HQAZJuSag=
++github.com/Nemu-x/desync v0.3.0 h1:lcOrBNSBy1RzkPHsSr+Ael0WSSx933czQiyLYPCEdcY=
++github.com/Nemu-x/desync v0.3.0/go.mod h1:U964vP0G6tv4W1e39flzZVldIZjWDgzFy5HQAZJuSag=
+ github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
+ github.com/RyuaNerin/go-krypto v1.3.0/go.mod h1:9R9TU936laAIqAmjcHo/LsaXYOZlymudOAxjaBf62UM=
+ github.com/RyuaNerin/testingutil v0.1.0 h1:IYT6JL57RV3U2ml3dLHZsVtPOP6yNK7WUVdzzlpNrss=
+diff --git a/hub/route/proxy_transfer_test.go b/hub/route/proxy_transfer_test.go
+index 9821c8d1..001b2e48 100644
+--- a/hub/route/proxy_transfer_test.go
++++ b/hub/route/proxy_transfer_test.go
+@@ -9,12 +9,15 @@ import (
+ 	"crypto/x509/pkix"
+ 	"encoding/json"
+ 	"encoding/pem"
++	"fmt"
+ 	"math/big"
+ 	"net/url"
++	"os"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
++	"github.com/Nemu-x/desync"
+ 	"github.com/metacubex/http"
+ 	"github.com/metacubex/http/httptest"
+ 	"github.com/metacubex/mihomo/component/ca"
+@@ -174,3 +177,32 @@ func TestProxyTransferValidatesQuery(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// busyFakeProxy fails the first write like a desync outbound whose fake got no
++// transmit slot (desync v0.3.0, Windows).
++type busyFakeProxy struct{ *reserveTestProxy }
++
++type busyFakeConn struct{ C.Conn }
++
++func (busyFakeConn) Write([]byte) (int, error) {
++	return 0, fmt.Errorf("%w: no TransmitFile slot within 3s: %w", desync.ErrFakeBusy, os.ErrDeadlineExceeded)
++}
++
++func (p *busyFakeProxy) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
++	c, err := p.reserveTestProxy.DialContext(ctx, m)
++	if err != nil {
++		return nil, err
++	}
++	return busyFakeConn{c}, nil
++}
++
++// The client tells a full queue from a strategy that does not work by the
++// library's text, so it has to survive the way to the API (patch 0054).
++func TestProxyTransferNamesABusyFake(t *testing.T) {
++	proxy, done := transferServer(t, 200, 1<<10, 0)
++	defer done()
++	code, body := callTransfer(t, &busyFakeProxy{proxy}, transferQuery())
++	if message, _ := body["message"].(string); code != 503 || !strings.Contains(message, desync.ErrFakeBusy.Error()) {
++		t.Fatalf("HTTP %d %v", code, body)
++	}
++}

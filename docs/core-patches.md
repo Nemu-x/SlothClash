@@ -1267,6 +1267,30 @@ URL into the log and the API's answer. `component/http` now reduces every URL in
 and host, for providers, geo databases and updates, after redirects too. Tests: `component/http`,
 `component/resource`. mihomo: none claimed.
 
+### 0054 desync v0.3.0
+
+Moves the series from `github.com/Nemu-x/desync` v0.2.1 to
+[v0.3.0](https://github.com/Nemu-x/desync/releases/tag/v0.3.0). Existing configs need no change:
+
+- Linux: a fake could leave with the real ClientHello when the packet waited in a local queue. The
+  decoy now stays 20 ms longer, and each connection with a fake takes that much more time.
+- Windows: two connections to servers that stopped reading blocked every other fake. A fake that is
+  not accepted within its timeout (3 s) now closes its own connection; one that gets no turn fails
+  with "too many pending TCP fake operations", which the app does not count against a strategy
+  (docs/desync.md).
+- Windows: `oob` obeys deadlines and closing.
+
+`type: desync` gains two optional keys, the same as in Citrus:
+
+```yaml
+record-version: "0x0304"     # version in the headers of the records that carry the ClientHello, 0x0301-0x0304
+fake: { ttl: 4, hold: 20 }   # Linux: ms the decoy stays after the kernel reports it sent, below timeout
+```
+
+A position that can cut no ClientHello, such as `split: "-1"`, still loads and is named in a warning.
+Ported from getmikan/Citrus#248 (`886b6c7b`). Tests: `adapter/outbound`, `hub/route` and the
+library's own suite. mihomo: none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

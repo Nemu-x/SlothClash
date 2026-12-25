@@ -290,3 +290,12 @@ func TestPlatformMatchesFixture(t *testing.T) {
 		t.Fatal("fixture selects other candidates than the platform")
 	}
 }
+
+// No preset uses the options of desync v0.3.0 yet; one that does must keep them.
+func TestProxyWritesRecordVersionAndHold(t *testing.T) {
+	c := desync.Candidate{ID: "x", TCP: &dlib.Options{RecordVersion: dlib.VersionTLS13Record, Fake: &dlib.FakeOptions{TTL: 4, Hold: 35 * time.Millisecond}}}
+	p := c.Proxy("R")
+	if p["record-version"] != "0x0304" || p["fake"].(map[string]any)["hold"] != 35 {
+		t.Fatalf("got %v", p)
+	}
+}

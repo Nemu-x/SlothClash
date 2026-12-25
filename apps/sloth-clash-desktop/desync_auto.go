@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	dlib "github.com/Nemu-x/desync"
+
 	"SlothClashDesktop/internal/desync"
 )
 
@@ -215,6 +217,17 @@ func (a *App) runDesyncAutoLoop(ctx context.Context) {
 	}
 }
 
+// desyncFakeBusy reports a probe that never got to send its fake: the process
+// has few slots for them (two on Windows) and none became free in time
+// (desync.ErrFakeBusy, a text by the time it comes from the core). It says
+// nothing about the strategy.
+func desyncFakeBusy(err error) bool {
+	return err != nil && strings.Contains(err.Error(), dlib.ErrFakeBusy.Error())
+}
+
+// desyncBusyPause is how long a busy probe waits before its one retry.
+var desyncBusyPause = time.Second
+
 func desyncErrorCode(err error) string {
 	if err == nil {
 		return ""
@@ -225,6 +238,8 @@ func desyncErrorCode(err error) string {
 	}
 	s := strings.ToLower(err.Error())
 	switch {
+	case desyncFakeBusy(err):
+		return "busy"
 	case strings.Contains(s, "canceled"):
 		return "canceled"
 	case strings.Contains(s, "dns") || strings.Contains(s, "resolve") || strings.Contains(s, "find ip"):
@@ -388,9 +403,14 @@ func chooseDesyncTCP(ctx context.Context, targets []string, candidates []desync.
 		var err error
 		for round := 0; round < 2 && err == nil; round++ {
 			for _, target := range targets {
-				one, cancel := context.WithTimeout(ctx, 5*time.Second)
-				err = probe(one, c, target)
-				cancel()
+				attempt := func() error {
+					one, cancel := context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+					return probe(one, c, target)
+				}
+				if err = attempt(); desyncFakeBusy(err) && desyncWait(ctx, desyncBusyPause) {
+					err = attempt()
+				}
 				if err != nil {
 					break
 				}

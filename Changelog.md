@@ -1,4 +1,4 @@
-## Sloth Clash desktop `1.1.0` — 2026-12-25
+## Sloth Clash desktop `1.1.0` — 2026-12-26
 
 > ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.
 
@@ -39,6 +39,10 @@
 - Download errors no longer show the subscription address.
 - Redirects of a provider to another site no longer carry the subscription address or its tokens.
 
+**📌 Known limitations**
+- Windows on ARM64: the app is native, the core inside it is the x64 build and runs through the x64 emulation of Windows 11, as in 1.0.0.
+- Windows: Desync strategies with a TCP decoy fail now and then, the cause is not known yet ([#178](https://github.com/Nemu-x/SlothClash/issues/178)).
+
 ### Русский
 
 **🎯 Desync выбирает стратегию по тому, что действительно работает**
@@ -75,6 +79,10 @@
 **🔒 Приватность**
 - В ошибках загрузки больше не видно адреса подписки.
 - Перенаправление провайдера на другой сайт больше не передаёт туда адрес подписки и её токены.
+
+**📌 Известные ограничения**
+- Windows на ARM64: приложение нативное, а ядро внутри него собрано для x64 и работает через эмуляцию x64 в Windows 11, как и в 1.0.0.
+- Windows: стратегии Desync с TCP-приманкой изредка не срабатывают, причина пока неизвестна ([#178](https://github.com/Nemu-x/SlothClash/issues/178)).
 
 ## Sloth Clash desktop `1.0.0` — 2026-12-19
 

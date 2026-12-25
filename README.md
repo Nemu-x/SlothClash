@@ -32,8 +32,10 @@ Sloth Clash is a **GPL-3.0** GUI around **Mihomo** (Clash Meta). This repository
 
 - Profiles, proxies, rules, and merge / script-style config workflows in the UI  
 - Mihomo core integration (stable channel via prebuild)  
+- **Desync**: YouTube, Discord and your own sites without a VPN, with a strategy picked for your network ([docs](docs/desync.md))  
+- Current browser TLS fingerprints, Chrome 155 and Firefox 160, with a Compatibility switch ([docs](docs/fingerprints.md))  
 - One-click **Proxy** / **TUN** traffic modes with a live connection-health status  
-- Visual + YAML rule editor, live connections monitor, and a diagnostics/advanced panel  
+- Visual + YAML rule editor, live connections monitor with a list of failed connections, and a diagnostics/advanced panel  
 - Signed, fail-closed **in-app updates** (Windows) with UAC-elevated installer hand-off  
 - Windows service installer bundle + sidecar layout compatible with Wails packaging  
 - Deep link scheme `slothclash://` (see `wails.json`)

@@ -107,6 +107,7 @@ h2{margin:44px 0 14px;font-size:1.25rem;border-bottom:1px solid var(--line);padd
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
 .card h3{margin:0 0 10px;font-size:1.02rem;display:flex;gap:8px;align-items:center}
 .card a{display:flex;align-items:center;gap:8px;color:var(--accent);text-decoration:none;padding:3px 0;font-size:.92rem}
+.card p{margin:0 0 8px;color:#d9d4c9;font-size:.92rem}
 .card a:hover{text-decoration:underline}
 .card a .pk{width:16px;height:16px;flex:none}
 pre{position:relative;background:var(--panel2);border:1px solid var(--line);border-radius:10px;
@@ -203,6 +204,18 @@ def main():
 </div>
 <p class="muted">Verify downloads against <a style="color:var(--accent)" href="{DL}/SHA256SUMS">SHA256SUMS</a>
 (minisign-signed: <a style="color:var(--accent)" href="{DL}/SHA256SUMS.minisig">.minisig</a>).</p>
+
+<p class="muted">Windows on ARM64: the app is native, the core inside it is the x64 build and runs through the x64 emulation of Windows 11.</p>
+
+<h2>What it does</h2>
+<div class="grid">
+<div class="card"><h3>🎯 Desync</h3><p>YouTube, Discord and your own sites without a VPN. The app picks a strategy for your network by checking pages, video servers and the Discord gateway.</p>
+<a href="https://github.com/{REPO}/wiki/Desync">How it works</a></div>
+<div class="card"><h3>🦊 Current browser fingerprints</h3><p>Nodes with <code>chrome</code> or <code>auto</code> send Chrome 155, <code>firefox</code> sends Firefox 160. Compatibility in Settings brings back the older ones.</p>
+<a href="https://github.com/{REPO}/wiki/Settings">TLS fingerprint setting</a></div>
+<div class="card"><h3>🏢 For subscription providers</h3><p>What the app sends and reads: <code>X-Client-Fingerprint-Policy: modern</code>, branding and Desync control.</p>
+<a href="https://github.com/{REPO}/wiki/Subscription-Headers">Subscription headers</a></div>
+</div>
 
 <h2>Install via package manager (auto-updates)</h2>
 <h3 style="margin:18px 0 8px">Debian / Ubuntu</h3>

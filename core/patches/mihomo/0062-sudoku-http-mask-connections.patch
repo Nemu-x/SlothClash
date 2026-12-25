@@ -1,0 +1,410 @@
+SlothClash core patch 0062: Sudoku v2 HTTP mask keeps its connections.
+
+From getmikan/Citrus#255 (58e6be96), unchanged. The server hangs up on a client
+that sends nothing for one second, as it takes it for a probe. Over plain HTTP
+that could hit real clients and break a carried connection with its streams.
+
+- The client dials when the first bytes are written, so there is no connection
+  without a byte sent. HTTPS and HTTP/3 are unchanged.
+- A server that was too busy to read within the second looks once more, for at
+  most 50 ms, before it gives up. A silent client is still dropped.
+
+No option, default or wire format changes.
+
+diff --git a/transport/sudoku/tsudoku/httpht/client.go b/transport/sudoku/tsudoku/httpht/client.go
+index 3478cefb..0b17d09a 100644
+--- a/transport/sudoku/tsudoku/httpht/client.go
++++ b/transport/sudoku/tsudoku/httpht/client.go
+@@ -41,6 +41,12 @@ func NewDialer(url, serverKey string, tc *tls.Config, dial func(ctx context.Cont
+ 	if dial != nil {
+ 		t.DialContext = dial
+ 	}
++	if !strings.HasPrefix(url, "https:") { // TLS says hello at once
++		dial := t.DialContext
++		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
++			return newLazyConn(ctx, func(ctx context.Context) (net.Conn, error) { return dial(ctx, network, addr) }), nil
++		}
++	}
+ 	return newDialer(url, serverKey, t)
+ }
+ 
+diff --git a/transport/sudoku/tsudoku/httpht/lazyconn.go b/transport/sudoku/tsudoku/httpht/lazyconn.go
+new file mode 100644
+index 00000000..0beb71bd
+--- /dev/null
++++ b/transport/sudoku/tsudoku/httpht/lazyconn.go
+@@ -0,0 +1,127 @@
++package httpht
++
++import (
++	"context"
++	"net"
++	"sync"
++	"time"
++)
++
++// lazyConn dials when the first bytes are written.
++//
++// An http.Transport dials for a request and may then send it over a
++// connection that has just become free, which leaves the new one in the pool
++// without a byte sent. A Sudoku server takes a client that is silent for a
++// second for a probe and hangs up, and a push sent at that moment fails: it
++// cannot be repeated, so the whole carried connection breaks. A connection
++// that nothing was sent on does not exist here yet.
++type lazyConn struct {
++	dial   func(ctx context.Context) (net.Conn, error)
++	ctx    context.Context
++	cancel context.CancelFunc
++	once   sync.Once
++	dialed chan struct{} // closed once conn and err are set
++	conn   net.Conn
++	err    error
++
++	mu     sync.Mutex
++	closed bool
++}
++
++func newLazyConn(ctx context.Context, dial func(ctx context.Context) (net.Conn, error)) *lazyConn {
++	c := &lazyConn{dial: dial, dialed: make(chan struct{})}
++	// ctx ends with the request that asked for the connection, which another
++	// request may be using by then. The transport closes what it gives up.
++	c.ctx, c.cancel = context.WithCancel(context.WithoutCancel(ctx))
++	return c
++}
++
++func (c *lazyConn) Write(p []byte) (int, error) {
++	c.once.Do(func() {
++		conn, err := c.dial(c.ctx)
++		c.mu.Lock()
++		defer c.mu.Unlock()
++		if c.closed {
++			if err == nil {
++				conn.Close()
++			}
++			conn, err = nil, net.ErrClosed
++		}
++		c.conn, c.err = conn, err
++		close(c.dialed)
++	})
++	if c.err != nil {
++		return 0, c.err
++	}
++	return c.conn.Write(p)
++}
++
++// Read waits for the first Write.
++func (c *lazyConn) Read(p []byte) (int, error) {
++	select {
++	case <-c.dialed:
++	case <-c.ctx.Done():
++		return 0, net.ErrClosed
++	}
++	if c.err != nil {
++		return 0, c.err
++	}
++	return c.conn.Read(p)
++}
++
++func (c *lazyConn) Close() error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed {
++		return nil
++	}
++	c.closed = true
++	c.cancel()
++	if c.conn != nil {
++		return c.conn.Close()
++	}
++	return nil
++}
++
++func (c *lazyConn) current() net.Conn {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.conn
++}
++
++func (c *lazyConn) LocalAddr() net.Addr {
++	if conn := c.current(); conn != nil {
++		return conn.LocalAddr()
++	}
++	return addr("")
++}
++
++func (c *lazyConn) RemoteAddr() net.Addr {
++	if conn := c.current(); conn != nil {
++		return conn.RemoteAddr()
++	}
++	return addr("")
++}
++
++// The transport sets no deadlines; before the dial there is nothing to set
++// them on.
++func (c *lazyConn) SetDeadline(t time.Time) error {
++	if conn := c.current(); conn != nil {
++		return conn.SetDeadline(t)
++	}
++	return nil
++}
++
++func (c *lazyConn) SetReadDeadline(t time.Time) error {
++	if conn := c.current(); conn != nil {
++		return conn.SetReadDeadline(t)
++	}
++	return nil
++}
++
++func (c *lazyConn) SetWriteDeadline(t time.Time) error {
++	if conn := c.current(); conn != nil {
++		return conn.SetWriteDeadline(t)
++	}
++	return nil
++}
+diff --git a/transport/sudoku/tsudoku/httpht/lazyconn_test.go b/transport/sudoku/tsudoku/httpht/lazyconn_test.go
+new file mode 100644
+index 00000000..c04d2584
+--- /dev/null
++++ b/transport/sudoku/tsudoku/httpht/lazyconn_test.go
+@@ -0,0 +1,151 @@
++package httpht
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/require"
++)
++
++// The transport dials for a second request and then sends it over the
++// connection the first one has just left. The server must not see the
++// connection that was dialed for nothing: it hangs up on a silent one, and a
++// later push over it would break the carried connection.
++func TestDialerOpensNoSilentConnection(t *testing.T) {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	var accepted atomic.Int32
++	arrived, answer := make(chan struct{}, 1), make(chan struct{})
++	server := &http.Server{
++		ConnState: func(_ net.Conn, state http.ConnState) {
++			if state == http.StateNew {
++				accepted.Add(1)
++			}
++		},
++		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			_, _ = io.Copy(io.Discard, r.Body)
++			if strings.HasSuffix(r.URL.Path, "/first") {
++				arrived <- struct{}{}
++				<-answer
++			}
++		}),
++	}
++	go server.Serve(ln)
++	defer server.Close()
++
++	d := NewDialer("http://"+ln.Addr().String(), "key", nil, nil)
++	defer d.Close()
++	post := func(name string) error {
++		resp, err := d.hc.Post(d.url+name, "", strings.NewReader("x"))
++		if err != nil {
++			return err
++		}
++		_, _ = io.Copy(io.Discard, resp.Body)
++		return resp.Body.Close()
++	}
++	// The dial for the second request waits until the first connection is free.
++	transport := d.hc.Transport.(*http.Transport)
++	dial, dials := transport.DialContext, atomic.Int32{}
++	dialing, release, spare := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
++		if dials.Add(1) == 1 {
++			return dial(ctx, network, addr)
++		}
++		defer close(spare)
++		close(dialing)
++		<-release
++		return dial(context.WithoutCancel(ctx), network, addr)
++	}
++
++	first, second := make(chan error, 1), make(chan error, 1)
++	go func() { first <- post("first") }()
++	<-arrived
++	go func() { second <- post("second") }()
++	<-dialing
++	close(answer)
++	require.NoError(t, <-first)
++	require.NoError(t, <-second, "sent over the first connection")
++	close(release)
++	<-spare
++	time.Sleep(100 * time.Millisecond)
++	require.EqualValues(t, 2, dials.Load())
++	require.EqualValues(t, 1, accepted.Load(), "a connection without a byte reached the server")
++	require.NoError(t, post("third"))
++}
++
++func TestLazyConn(t *testing.T) {
++	dialErr := errors.New("refused")
++	t.Run("a write dials once and the read gets the answer", func(t *testing.T) {
++		near, far := net.Pipe()
++		dials := 0
++		c := newLazyConn(context.Background(), func(context.Context) (net.Conn, error) { dials++; return near, nil })
++		read := make(chan string, 1)
++		go func() {
++			b := make([]byte, 4)
++			n, _ := c.Read(b)
++			read <- string(b[:n])
++		}()
++		go func() {
++			b := make([]byte, 4)
++			_, _ = io.ReadFull(far, b)
++			_, _ = far.Write([]byte("pong"))
++		}()
++		_, err := c.Write([]byte("pi"))
++		require.NoError(t, err)
++		_, err = c.Write([]byte("ng"))
++		require.NoError(t, err)
++		require.Equal(t, "pong", <-read)
++		require.Equal(t, 1, dials)
++		require.NoError(t, c.Close())
++		_, err = far.Write([]byte("x"))
++		require.Error(t, err, "Close closes the dialed connection")
++	})
++	t.Run("a failed dial", func(t *testing.T) {
++		c := newLazyConn(context.Background(), func(context.Context) (net.Conn, error) { return nil, dialErr })
++		_, err := c.Write([]byte("x"))
++		require.ErrorIs(t, err, dialErr)
++		_, err = c.Read(make([]byte, 1))
++		require.ErrorIs(t, err, dialErr)
++		require.NoError(t, c.Close())
++	})
++	t.Run("close without a write", func(t *testing.T) {
++		near, far := net.Pipe()
++		defer far.Close()
++		c := newLazyConn(context.Background(), func(context.Context) (net.Conn, error) { return near, nil })
++		read := make(chan error, 1)
++		go func() { _, err := c.Read(make([]byte, 1)); read <- err }()
++		require.NoError(t, c.Close())
++		require.ErrorIs(t, <-read, net.ErrClosed)
++		_, err := c.Write([]byte("x"))
++		require.ErrorIs(t, err, net.ErrClosed)
++		_, err = near.Write([]byte("x"))
++		require.ErrorIs(t, err, io.ErrClosedPipe, "a connection dialed after Close is closed")
++	})
++	t.Run("close during the dial, the request being over", func(t *testing.T) {
++		ctx, cancel := context.WithCancel(context.Background())
++		started := make(chan struct{})
++		c := newLazyConn(ctx, func(ctx context.Context) (net.Conn, error) {
++			close(started)
++			<-ctx.Done()
++			return nil, ctx.Err()
++		})
++		cancel()
++		written := make(chan error, 1)
++		go func() { _, err := c.Write([]byte("x")); written <- err }()
++		<-started
++		select {
++		case err := <-written:
++			t.Fatalf("the end of the request ended the dial: %v", err)
++		case <-time.After(50 * time.Millisecond):
++		}
++		require.NoError(t, c.Close())
++		require.ErrorIs(t, <-written, net.ErrClosed)
++	})
++}
+diff --git a/transport/sudoku/tsudoku/probe.go b/transport/sudoku/tsudoku/probe.go
+index e28cc956..fdbc3726 100644
+--- a/transport/sudoku/tsudoku/probe.go
++++ b/transport/sudoku/tsudoku/probe.go
+@@ -6,6 +6,7 @@ import (
+ 	"io"
+ 	"log"
+ 	"net"
++	"os"
+ 	"sync"
+ 	"time"
+ )
+@@ -20,6 +21,7 @@ import (
+ // waiting for the server to speak first, as for SMTP: the fallback speaks.
+ const (
+ 	probeFirst = time.Second
++	probeLook  = 50 * time.Millisecond // Citrus: see Read
+ 	probeIdle  = 3 * time.Second
+ 	probeMax   = 30 * time.Second
+ 	maxProbe   = 16 << 10
+@@ -56,6 +58,13 @@ func (p *probe) Read(b []byte) (int, error) {
+ 		b = b[:n]
+ 	}
+ 	n, err := p.Conn.Read(b)
++	if n == 0 && len(p.sent) == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
++		// Citrus: a read that starts after its deadline fails without a look
++		// at what has arrived. On a busy server that would take a client whose
++		// hello is already here for a silent one, so look once more.
++		p.SetReadDeadline(time.Now().Add(probeLook))
++		n, err = p.Conn.Read(b)
++	}
+ 	p.sent = append(p.sent, b[:n]...)
+ 	return n, err
+ }
+diff --git a/transport/sudoku/tsudoku/probe_test.go b/transport/sudoku/tsudoku/probe_test.go
+new file mode 100644
+index 00000000..02507787
+--- /dev/null
++++ b/transport/sudoku/tsudoku/probe_test.go
+@@ -0,0 +1,50 @@
++package tsudoku
++
++import (
++	"net"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func tcpPair(t *testing.T) (client, server net.Conn) {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer ln.Close()
++	client, err = net.Dial("tcp", ln.Addr().String())
++	require.NoError(t, err)
++	t.Cleanup(func() { client.Close() })
++	server, err = ln.Accept()
++	require.NoError(t, err)
++	t.Cleanup(func() { server.Close() })
++	return client, server
++}
++
++// A server too busy to read in time must not take a client that has already
++// sent its hello for a silent probe.
++func TestProbeReadsWhatArrivedInTime(t *testing.T) {
++	client, server := tcpPair(t)
++	_, err := client.Write([]byte("POST "))
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond) // arrived
++	p := &probe{Conn: server, start: time.Now().Add(-2 * probeFirst)}
++	b := make([]byte, 16)
++	n, err := p.Read(b)
++	require.NoError(t, err)
++	require.Equal(t, "POST ", string(b[:n]))
++	require.Equal(t, "POST ", string(p.sent))
++}
++
++// A silent client is still given up after probeFirst.
++func TestProbeGivesUpOnSilence(t *testing.T) {
++	_, server := tcpPair(t)
++	start := time.Now()
++	p := &probe{Conn: server, start: start}
++	_, err := p.Read(make([]byte, 16))
++	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
++	require.GreaterOrEqual(t, time.Since(start), probeFirst)
++	require.Less(t, time.Since(start), 10*probeFirst)
++	require.Empty(t, p.sent)
++}

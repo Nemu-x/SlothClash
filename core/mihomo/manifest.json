@@ -238,11 +238,15 @@
     },
     {
       "file": "0056-desync-v0.3.1.patch",
-      "sha256": "9259c54315d6a1a687476a97fe70cb5e95c08b550660ed2393ebd0340b4812af"
+      "sha256": "3b4554c3a27f6a36044947c14dc4bf755523b7206b4f14f28ff9917bb3b0796f"
     },
     {
       "file": "0057-desync-redial.patch",
       "sha256": "96dd0ab1192034f653918172c6256ca6a9840e99bd018d0e02079453ed3d6272"
+    },
+    {
+      "file": "0058-finalmask-hardening.patch",
+      "sha256": "eaf36630869b1aea041aa0a61bbe4564003f035d5694bd677d36df76b3d32aec"
     }
   ],
   "assets": {

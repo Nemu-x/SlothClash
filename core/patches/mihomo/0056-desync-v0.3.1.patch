@@ -1,0 +1,204 @@
+SlothClash core patch 0056: desync v0.3.1, and a full fake queue is no verdict.
+
+Moves the series from github.com/Nemu-x/desync v0.3.0 to v0.3.1. Existing
+configs need no change. On Linux a fake that reached a close server is
+recognised (ErrFakeReachedServer) and the next connections to that network go
+without a decoy.
+
+Windows sends two TCP fakes at a time per process. A connection that gets no
+turn fails with ErrFakeBusy, which says nothing about its strategy: a health
+check that ends there keeps the state and the history of the proxy, and a group
+does not count it towards the failures that start a health check.
+
+The health check is ported from getmikan/Citrus#253 (b25bf1d0, Nemu-x); the
+check that reads a body (0049) and the groups are added here.
+
+Tests: adapter, adapter/outboundgroup.
+
+diff --git a/adapter/adapter.go b/adapter/adapter.go
+index 6f24dc0c..578c3f16 100644
+--- a/adapter/adapter.go
++++ b/adapter/adapter.go
+@@ -18,6 +18,7 @@ import (
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ 
++	"github.com/Nemu-x/desync"
+ 	"github.com/metacubex/http"
+ )
+ 
+@@ -172,6 +173,11 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 		if canceled {
+ 			return // a check that was called off says nothing about the proxy
+ 		}
++		// SlothClash core patch 0056 (getmikan/Citrus#253): nor does the fake of
++		// a desync proxy that waited behind those of other connections
++		if errors.Is(err, desync.ErrFakeBusy) {
++			return
++		}
+ 		alive := err == nil
+ 		record := C.DelayHistory{Time: time.Now()}
+ 		if alive {
+diff --git a/adapter/adapter_busy_test.go b/adapter/adapter_busy_test.go
+new file mode 100644
+index 00000000..47110da5
+--- /dev/null
++++ b/adapter/adapter_busy_test.go
+@@ -0,0 +1,67 @@
++package adapter
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter/outbound"
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/Nemu-x/desync"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// writeFails connects, and fails the first write (the ClientHello) with err.
++type writeFails struct {
++	C.ProxyAdapter
++	err error
++}
++
++type failingWrite struct {
++	net.Conn
++	err error
++}
++
++func (c failingWrite) Write([]byte) (int, error) { return 0, c.err }
++
++func (a writeFails) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
++	client, server := net.Pipe()
++	go func() { _, _ = io.Copy(io.Discard, server); _ = server.Close() }()
++	return outbound.NewConn(failingWrite{client, a.err}, a), nil
++}
++
++// Many desync fakes at once wait for each other. A test that ends there says
++// nothing about the proxy, which must not be taken for dead.
++func TestURLTestFakeBusyKeepsState(t *testing.T) {
++	const url = "https://example.com/"
++	reads := TransferCheckURL("test", url, 1024, 0, 0) // a check that reads a body (0049)
++	busy := fmt.Errorf("%w: no TransmitFile slot within 3s: %w", desync.ErrFakeBusy, os.ErrDeadlineExceeded)
++	for _, tc := range []struct {
++		name  string
++		url   string
++		err   error
++		alive bool
++	}{
++		{"queue", url, busy, true},
++		{"queue, body check", reads, busy, true},
++		{"timeout", url, os.ErrDeadlineExceeded, false},
++		{"unsupported", url, desync.ErrFakeUnsupported, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			p := NewProxy(writeFails{outbound.NewDirect(), tc.err})
++			_, err := p.URLTest(context.Background(), tc.url, nil)
++			require.ErrorIs(t, err, tc.err)
++			assert.Equal(t, tc.alive, p.AliveForTestUrl(tc.url))
++			if tc.alive {
++				assert.Empty(t, p.DelayHistoryForTestUrl(tc.url))
++			} else {
++				assert.Len(t, p.DelayHistoryForTestUrl(tc.url), 1)
++			}
++		})
++	}
++}
+diff --git a/adapter/outboundgroup/busy_test.go b/adapter/outboundgroup/busy_test.go
+new file mode 100644
+index 00000000..857894c3
+--- /dev/null
++++ b/adapter/outboundgroup/busy_test.go
+@@ -0,0 +1,36 @@
++package outboundgroup
++
++import (
++	"errors"
++	"fmt"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/Nemu-x/desync"
++)
++
++// SlothClash core patch 0056: connections that found the desync fake queue full
++// do not add up to a failed proxy, other failures still do.
++func TestDialFailedIgnoresFullFakeQueue(t *testing.T) {
++	checked := make(chan struct{}, 8)
++	fail := func(err error) {
++		gb := NewGroupBase(GroupBaseOption{Name: "g", TestTimeout: 5000, MaxFailedTimes: 2})
++		for i := 0; i < 4; i++ {
++			gb.onDialFailed(C.Desync, err, func() { checked <- struct{}{} })
++		}
++	}
++	fail(fmt.Errorf("write: %w", desync.ErrFakeBusy))
++	select {
++	case <-checked:
++		t.Fatal("a full fake queue started a health check")
++	case <-time.After(200 * time.Millisecond):
++	}
++	fail(errors.New("connection reset"))
++	select {
++	case <-checked:
++	case <-time.After(2 * time.Second):
++		t.Fatal("repeated failures no longer start a health check")
++	}
++}
+diff --git a/adapter/outboundgroup/groupbase.go b/adapter/outboundgroup/groupbase.go
+index dcd3d7f2..4aa1041e 100644
+--- a/adapter/outboundgroup/groupbase.go
++++ b/adapter/outboundgroup/groupbase.go
+@@ -16,6 +16,7 @@ import (
+ 	P "github.com/metacubex/mihomo/constant/provider"
+ 	"github.com/metacubex/mihomo/log"
+ 
++	"github.com/Nemu-x/desync"
+ 	"github.com/dlclark/regexp2"
+ 	"golang.org/x/exp/slices"
+ )
+@@ -272,7 +273,9 @@ func (gb *GroupBase) onDialFailed(adapterType C.AdapterType, err error, fn func(
+ 		return
+ 	}
+ 
+-	if errors.Is(err, C.ErrNotSupport) {
++	// SlothClash core patch 0056: a full desync fake queue is no failure of the
++	// proxy, and a health check now would only make the queue longer
++	if errors.Is(err, C.ErrNotSupport) || errors.Is(err, desync.ErrFakeBusy) {
+ 		return
+ 	}
+ 
+diff --git a/go.mod b/go.mod
+index 49fee4a8..1230ca38 100644
+--- a/go.mod
++++ b/go.mod
+@@ -3,7 +3,7 @@ module github.com/metacubex/mihomo
+ go 1.20
+ 
+ require (
+-	github.com/Nemu-x/desync v0.3.0
++	github.com/Nemu-x/desync v0.3.1
+ 	github.com/bahlo/generic-list-go v0.2.0
+ 	github.com/coreos/go-iptables v0.8.0
+ 	github.com/dlclark/regexp2 v1.12.0
+diff --git a/go.sum b/go.sum
+index 39a40472..ff6054b8 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,5 +1,5 @@
+-github.com/Nemu-x/desync v0.3.0 h1:lcOrBNSBy1RzkPHsSr+Ael0WSSx933czQiyLYPCEdcY=
+-github.com/Nemu-x/desync v0.3.0/go.mod h1:U964vP0G6tv4W1e39flzZVldIZjWDgzFy5HQAZJuSag=
++github.com/Nemu-x/desync v0.3.1 h1:G27NnvnM9ndky0nNDHcLhmdj3TJN/KUutrqbjMi2u8A=
++github.com/Nemu-x/desync v0.3.1/go.mod h1:U964vP0G6tv4W1e39flzZVldIZjWDgzFy5HQAZJuSag=
+ github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
+ github.com/RyuaNerin/go-krypto v1.3.0/go.mod h1:9R9TU936laAIqAmjcHo/LsaXYOZlymudOAxjaBf62UM=
+ github.com/RyuaNerin/testingutil v0.1.0 h1:IYT6JL57RV3U2ml3dLHZsVtPOP6yNK7WUVdzzlpNrss=

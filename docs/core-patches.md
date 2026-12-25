@@ -1308,6 +1308,21 @@ additions, all optional:
 Without the parameters, and in the health checks of 0049, nothing else changes. The feature token is
 `transfer-hello`. Tests: `hub/route`. mihomo: none claimed; remove together with 0025.
 
+### 0056 desync v0.3.1, and a full fake queue is no verdict
+
+Moves the series to [v0.3.1](https://github.com/Nemu-x/desync/releases/tag/v0.3.1); existing configs
+need no change. On Linux a fake that reached a close server is recognised, and the next connections to
+that network go without a decoy. The catalog has two more TCP strategies, `tlsrec-dense` and
+`tlsrec-dense-disorder-1`.
+
+Windows sends two TCP fakes at a time per process. A connection that gets no turn fails with "too many
+pending TCP fake operations", which says nothing about its strategy. A health check that ends there
+keeps the state and the history of the proxy, and a `url-test`, `fallback` or `load-balance` group does
+not count it towards the failures that start a health check. The desktop controller did this already.
+
+The health check is ported from getmikan/Citrus#253 (`b25bf1d0`). Tests: `adapter`,
+`adapter/outboundgroup`. mihomo: none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

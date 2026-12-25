@@ -87,6 +87,13 @@ proxies:
     - _sloth-desync-managed: true
       disorder: true
       dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s003d2d920f
+      reject-quic: true
+      split: 1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
       name: SLOTH-DESYNC-YOUTUBE-s6519de7964
       reject-quic: true
       split: "1"
@@ -447,6 +454,13 @@ proxies:
       tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s003d2d920f
+      reject-quic: true
+      split: 1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s30879a4293
       reject-quic: true
@@ -626,6 +640,13 @@ proxies:
       reject-quic: true
       split: "1"
       tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s003d2d920f
+      reject-quic: true
+      split: 1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
@@ -808,6 +829,13 @@ proxies:
       split: "1"
       tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s003d2d920f
+      reject-quic: true
+      split: 1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s
+      type: desync
 proxy-groups:
     - _sloth-desync-managed: true
       default-selected: SLOTH-DESYNC-DISCORD-UDP-uebdba14699
@@ -821,10 +849,11 @@ proxy-groups:
         - PASS
       type: select
     - _sloth-desync-managed: true
-      default-selected: SLOTH-DESYNC-YOUTUBE-s6519de7964
+      default-selected: SLOTH-DESYNC-YOUTUBE-s003d2d920f
       hidden: true
       name: SLOTH-DESYNC-YOUTUBE
       proxies:
+        - SLOTH-DESYNC-YOUTUBE-s003d2d920f
         - SLOTH-DESYNC-YOUTUBE-s6519de7964
         - SLOTH-DESYNC-YOUTUBE-s9b0f45579d
         - SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
@@ -880,6 +909,7 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s63fc503aca
         - SLOTH-DESYNC-DISCORD-s9b0f45579d
         - SLOTH-DESYNC-DISCORD-s6519de7964
+        - SLOTH-DESYNC-DISCORD-s003d2d920f
         - PASS
       type: select
     - _sloth-desync-managed: true
@@ -911,6 +941,7 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s63fc503aca
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6519de7964
+        - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s003d2d920f
         - DIRECT
         - PASS
       type: select
@@ -943,6 +974,7 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s63fc503aca
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6519de7964
+        - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s003d2d920f
         - DIRECT
         - PASS
       type: select

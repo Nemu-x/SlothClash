@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,7 +226,7 @@ func TestDesyncUnexpectedStatusIsNotSuccess(t *testing.T) {
 func TestDesyncReloadDuringSearchBlamesNobody(t *testing.T) {
 	reloading := true
 	n, a := newBlockedNet(t, "youtube", func(preset, target string) (int, string) {
-		if reloading && preset != "tlsrec-dense-disorder-1" {
+		if reloading && preset != "disorder-sni-pieces" {
 			return http.StatusNotFound, "resource not found"
 		}
 		if preset == "tlsrec-1s" {
@@ -247,7 +248,7 @@ func TestDesyncReloadDuringSearchBlamesNobody(t *testing.T) {
 	if _, err := n.calibrate(a, "youtube"); err != nil {
 		t.Fatal(err)
 	}
-	if got := n.selected(); len(got) != 1 || got[0] != "tlsrec-1s" || n.probed("tlsrec-dense-disorder-1 www.youtube.com") != 1 {
+	if got := n.selected(); len(got) != 1 || got[0] != "tlsrec-1s" || n.probed("disorder-sni-pieces www.youtube.com") != 1 {
 		t.Fatalf("selected %v after %v", got, n.probes)
 	}
 	n.srv.Close()
@@ -488,5 +489,75 @@ func TestDesyncVideoServerOutOfReach(t *testing.T) {
 	asked = nil
 	if err := probe(); err == nil || asked[0].Has("fingerprint") || asked[0].Has("capture") {
 		t.Fatalf("queries %v, err %v", asked, err)
+	}
+}
+
+// A filter reads the name of a ClientHello that fits one packet although a
+// browser's gets past it. The strategy that hides both is preferred; without
+// one, the strategy that works for browsers is, and checks keep it.
+func TestDesyncSmallHello(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		both string // the preset that passes with either hello
+		want string
+	}{
+		{"one passes both", "split-1s", "split-1s"},
+		{"browsers only", "", "tlsrec-dense-disorder-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var small atomic.Bool // the hello of the probe being answered; they come one at a time
+			n, a := newBlockedNet(t, "youtube", func(preset, _ string) (int, string) {
+				if preset == tc.both || preset == "tlsrec-dense-disorder-1" && !small.Load() {
+					return http.StatusOK, ""
+				}
+				return http.StatusServiceUnavailable, "TLS handshake failed"
+			})
+			inner := n.srv.Config.Handler
+			n.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				small.Store(r.URL.Query().Get("fingerprint") == desyncCompactHello)
+				inner.ServeHTTP(w, r)
+			})
+			withDesyncCoreFeatures(t, "desync", "desync-outbound", "transfer-test", "transfer-hello")
+			found, err := n.calibrate(a, "youtube")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := n.selected(); len(got) != 1 || got[0] != tc.want || found.winner.Preset != tc.want {
+				t.Fatalf("selected %v, winner %s, want %s", got, found.winner.Preset, tc.want)
+			}
+			if s := a.GetDesyncAutoStatus().YouTube; s.Phase != "ready" {
+				t.Fatalf("status %+v", s)
+			}
+			if err := desyncTCPCheck(context.Background(), a.core.listen, "", "youtube", found.winner.Name(desync.YouTubeRoute)); err != nil {
+				t.Fatalf("the periodic check gives the winner up: %v", err)
+			}
+			if tc.both != "" {
+				return
+			}
+			// A background search comes to the same strategy again, as the
+			// return from the reserve requires.
+			for range 2 {
+				again, err := a.findDesyncTCP(context.Background(), 1, a.desyncCtl.status.Network, a.core.listen, "", "youtube", desync.YouTubeRoute, true, false)
+				if err != nil || again.winner.Preset != tc.want {
+					t.Fatalf("again: %s, %v", again.winner.Preset, err)
+				}
+			}
+		})
+	}
+}
+
+// Without the core's support for choosing a hello, nothing is probed twice.
+func TestDesyncSmallHelloNeedsTheCore(t *testing.T) {
+	withDesyncCoreFeatures(t, "desync", "desync-outbound", "transfer-test")
+	for _, service := range []string{"youtube", "discord"} {
+		if got, want := desyncTargets(service), desyncBrowserTargets(service); len(got) != len(want) {
+			t.Errorf("%s: %v", service, got)
+		}
+	}
+	withDesyncCoreFeatures(t, "desync", "desync-outbound", "transfer-test", "transfer-hello")
+	for _, service := range []string{"youtube", "discord"} {
+		if got := desyncTargets(service); !strings.HasSuffix(got[len(got)-1], desyncSmallHello) || strings.HasSuffix(got[0], desyncSmallHello) {
+			t.Errorf("%s: %v", service, got)
+		}
 	}
 }

@@ -1367,6 +1367,35 @@ Not taken: refusing unknown keys and empty lists, which load today. Tests: `tran
 `component/fragment`, `adapter` (with `XRAY_BINARY` also against a live Xray). mihomo: none claimed.
 Delete with 0044.
 
+### 0059 TUN: `udp-session-limit`
+
+```yaml
+tun: { udp-session-limit: 4096 }   # the default, also for 0 and without the key; negative is an error
+```
+
+Every local UDP socket that sends through TUN is a session with an outbound socket of its own, which
+lives for a minute after its last datagram. An application that opens thousands of short-lived sockets
+could use up the 16,384 ephemeral ports Windows gives all programs together, and then no program can
+open a socket. The sessions of all TUN inbounds together are now bounded; other inbounds are not.
+
+A slot is taken before the dial and given back once the dial, the outbound's `Close` and the goroutines
+have ended, so pending and closing sockets count too. When all slots are taken, the least recently
+active sessions are closed, a sixteenth of the limit at a time; the next datagram opens a closed one
+again from another port. New sessions wait for a slot off the packet path, for 5 s at most. Closes that
+hang may hold a quarter of the slots, after that the open sessions are left alone. The core logs once per 30 s
+that the limit was reached, with the process that has the most sessions.
+
+A reload and `PATCH /configs` apply a new limit without recreating the TUN device. `Tun.Equal` now also
+compares `loopback-address`, `exclude-src-port`, `exclude-dst-port` and their ranges, which a reload
+did not apply.
+
+Measured on Windows 11 with real sockets behind the tunnel (not through a wintun device): 20,000 new
+sessions at once leave at most 4096 sessions and about 3,840 sockets, the packet path waits 6-20 ms at
+worst, and closing them leaves none.
+
+Ported from getmikan/Citrus#232 (`95981355`) and #236 (`bd9f5d9d`). Tests: `tunnel`, `component/nat`,
+`config`, `hub/executor`, `hub/route`, `listener/config`. mihomo: none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

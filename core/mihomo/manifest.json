@@ -247,6 +247,10 @@
     {
       "file": "0058-finalmask-hardening.patch",
       "sha256": "eaf36630869b1aea041aa0a61bbe4564003f035d5694bd677d36df76b3d32aec"
+    },
+    {
+      "file": "0059-tun-udp-session-limit.patch",
+      "sha256": "d2136cef3184928f6abd9e0dd79d0705eb6ce80e7995951989beb5f6f7573c11"
     }
   ],
   "assets": {

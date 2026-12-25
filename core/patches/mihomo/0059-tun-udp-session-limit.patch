@@ -1,0 +1,2461 @@
+SlothClash core patch 0059: tun udp-session-limit.
+
+  tun: { udp-session-limit: 4096 }   # the default, also for 0 and no key
+
+Every local UDP socket that sends through TUN is a session with an outbound
+socket of its own for a minute after its last datagram. An application that
+opens thousands of short-lived sockets could use up the 16384 ephemeral ports
+Windows gives all programs, and then nothing could open a socket. The sessions
+of all TUN inbounds together are now bounded. A slot is taken before the dial
+and given back once the dial, the outbound's Close and the goroutines of the
+session have ended, so pending and closing sockets count. When all are taken,
+the least recently active sessions are closed; a closed one opens again with
+its next datagram. New ones wait for a slot off the packet path. Closes that
+hang may hold a quarter of the slots, after that open sessions are left alone.
+
+Other inbounds are not limited. A reload or PATCH /configs applies a new limit
+without recreating the TUN device. Tun.Equal also compares the fields it left
+out (loopback-address, exclude-src-port, exclude-dst-port and their ranges), so
+a reload applies them.
+
+Ported from getmikan/Citrus#232 (95981355) and #236 (bd9f5d9d), adapted to
+mihomo's tunnel and to Go 1.20.
+
+Tests: tunnel, component/nat, config, hub/executor, hub/route, listener/config.
+
+diff --git a/component/nat/table.go b/component/nat/table.go
+index c74e6f88..8f0e337e 100644
+--- a/component/nat/table.go
++++ b/component/nat/table.go
+@@ -31,6 +31,31 @@ func (t *Table) Delete(key string) {
+ 	t.mapping.Delete(key)
+ }
+ 
++// DeleteSender deletes key only while it still belongs to sender, and passes
++// the local conns of the deleted entry to onLocalConn, which may be nil. The
++// cleanup of a session uses it, so that it leaves a newer session of the same
++// key alone.
++func (t *Table) DeleteSender(key string, sender C.PacketSender, onLocalConn func(rAddr string, conn *net.UDPConn)) bool {
++	var deleted *entry
++	t.mapping.Compute(key, func(old *entry, loaded bool) (*entry, xsync.ComputeOp) {
++		if !loaded || old.PacketSender != sender {
++			return old, xsync.CancelOp
++		}
++		deleted = old
++		return nil, xsync.DeleteOp
++	})
++	if deleted == nil {
++		return false
++	}
++	if onLocalConn != nil {
++		deleted.LocalUDPConnMap.Range(func(rAddr string, conn *net.UDPConn) bool {
++			onLocalConn(rAddr, conn)
++			return true
++		})
++	}
++	return true
++}
++
+ func (t *Table) GetForLocalConn(lAddr, rAddr string) *net.UDPConn {
+ 	entry, exist := t.getEntry(lAddr)
+ 	if !exist {
+diff --git a/component/nat/table_test.go b/component/nat/table_test.go
+new file mode 100644
+index 00000000..fbdb6148
+--- /dev/null
++++ b/component/nat/table_test.go
+@@ -0,0 +1,35 @@
++package nat
++
++import (
++	"net"
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++type namedSender struct {
++	C.PacketSender
++	name string
++}
++
++func TestDeleteSender(t *testing.T) {
++	table := New()
++	older, newer := &namedSender{name: "older"}, &namedSender{name: "newer"}
++	table.GetOrCreate("k", func() C.PacketSender { return newer })
++	conn := &net.UDPConn{}
++	require.True(t, table.AddForLocalConn("k", "r", conn))
++
++	var closed []*net.UDPConn
++	collect := func(_ string, conn *net.UDPConn) { closed = append(closed, conn) }
++	require.False(t, table.DeleteSender("k", older, collect), "the key belongs to a newer session")
++	require.Empty(t, closed)
++	require.Same(t, conn, table.GetForLocalConn("k", "r"))
++
++	require.True(t, table.DeleteSender("k", newer, collect))
++	require.Equal(t, []*net.UDPConn{conn}, closed)
++	require.False(t, table.DeleteSender("k", newer, collect))
++	_, loaded := table.GetOrCreate("k", func() C.PacketSender { return newer })
++	require.False(t, loaded)
++}
+diff --git a/config/config.go b/config/config.go
+index d4f644d6..5c5dadce 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -341,6 +341,7 @@ type RawTun struct {
+ 	ExcludeMACAddress                     []string       `yaml:"exclude-mac-address" json:"exclude-mac-address,omitempty"`
+ 	EndpointIndependentNat                bool           `yaml:"endpoint-independent-nat" json:"endpoint-independent-nat,omitempty"`
+ 	UDPTimeout                            int64          `yaml:"udp-timeout" json:"udp-timeout,omitempty"`
++	UDPSessionLimit                       int            `yaml:"udp-session-limit" json:"udp-session-limit,omitempty"`
+ 	ICMPTimeout                           int64          `yaml:"icmp-timeout" json:"icmp-timeout,omitempty"`
+ 	DisableICMPForwarding                 bool           `yaml:"disable-icmp-forwarding" json:"disable-icmp-forwarding,omitempty"`
+ 	CongestionController                  string         `yaml:"congestion-controller" json:"congestion-controller,omitempty"`
+@@ -1846,6 +1847,10 @@ func parseIPV6(rawCfg *RawConfig) {
+ }
+ 
+ func parseTun(rawTun RawTun, dns *DNS, general *General) error {
++	if err := T.ValidateTUNUDPSessionLimit(rawTun.UDPSessionLimit); err != nil {
++		return fmt.Errorf("invalid tun udp-session-limit: %w", err)
++	}
++
+ 	tunAddressPrefix := dns.FakeIPRange
+ 	if !tunAddressPrefix.IsValid() {
+ 		tunAddressPrefix = netip.MustParsePrefix("198.18.0.1/16")
+@@ -1895,6 +1900,7 @@ func parseTun(rawTun RawTun, dns *DNS, general *General) error {
+ 		ExcludeMACAddress:                     rawTun.ExcludeMACAddress,
+ 		EndpointIndependentNat:                rawTun.EndpointIndependentNat,
+ 		UDPTimeout:                            rawTun.UDPTimeout,
++		UDPSessionLimit:                       rawTun.UDPSessionLimit,
+ 		ICMPTimeout:                           rawTun.ICMPTimeout,
+ 		DisableICMPForwarding:                 rawTun.DisableICMPForwarding,
+ 		CongestionController:                  rawTun.CongestionController,
+diff --git a/config/tun_udp_session_limit_test.go b/config/tun_udp_session_limit_test.go
+new file mode 100644
+index 00000000..461cca21
+--- /dev/null
++++ b/config/tun_udp_session_limit_test.go
+@@ -0,0 +1,33 @@
++package config
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestTunUDPSessionLimit(t *testing.T) {
++	for _, tt := range []struct {
++		name, yaml string
++		want       int
++		wantErr    bool
++	}{
++		{name: "no key", yaml: "tun: {enable: false}\n"},
++		{name: "zero is the default", yaml: "tun: {udp-session-limit: 0}\n"},
++		{name: "a limit", yaml: "tun: {udp-session-limit: 512}\n", want: 512},
++		{name: "negative", yaml: "tun: {udp-session-limit: -1}\n", wantErr: true},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			raw, err := UnmarshalRawConfig([]byte(tt.yaml))
++			require.NoError(t, err)
++			general := &General{}
++			err = parseTun(raw.Tun, &DNS{}, general)
++			if tt.wantErr {
++				require.ErrorContains(t, err, "udp-session-limit")
++				return
++			}
++			require.NoError(t, err)
++			require.Equal(t, tt.want, general.Tun.UDPSessionLimit)
++		})
++	}
++}
+diff --git a/hub/executor/executor.go b/hub/executor/executor.go
+index 8847adb0..91c52911 100644
+--- a/hub/executor/executor.go
++++ b/hub/executor/executor.go
+@@ -219,6 +219,9 @@ func updateListeners(general *config.General, listeners map[string]C.InboundList
+ }
+ 
+ func updateTun(general *config.General) {
++	if err := tunnel.SetTUNUDPSessionLimit(general.Tun.UDPSessionLimit); err != nil {
++		log.Errorln("tun udp-session-limit: %s", err)
++	}
+ 	listener.ReCreateTun(general.Tun, tunnel.Tunnel)
+ }
+ 
+diff --git a/hub/executor/tun_udp_session_limit_test.go b/hub/executor/tun_udp_session_limit_test.go
+new file mode 100644
+index 00000000..e098fc62
+--- /dev/null
++++ b/hub/executor/tun_udp_session_limit_test.go
+@@ -0,0 +1,23 @@
++package executor
++
++import (
++	"testing"
++
++	"github.com/metacubex/mihomo/tunnel"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A reload applies the limit, and one without the key brings the default back.
++func TestUpdateTunUDPSessionLimit(t *testing.T) {
++	general := *GetGeneral()
++	t.Cleanup(func() { _ = tunnel.SetTUNUDPSessionLimit(0) })
++	general.Tun.Enable = false
++	general.Tun.UDPSessionLimit = 123
++	updateTun(&general)
++	require.Equal(t, 123, tunnel.TUNUDPSessionLimit())
++	require.Equal(t, 123, GetGeneral().Tun.UDPSessionLimit)
++	general.Tun.UDPSessionLimit = 0
++	updateTun(&general)
++	require.Equal(t, tunnel.DefaultTUNUDPSessionLimit, tunnel.TUNUDPSessionLimit())
++}
+diff --git a/hub/route/configs.go b/hub/route/configs.go
+index 1181159b..95758f2d 100644
+--- a/hub/route/configs.go
++++ b/hub/route/configs.go
+@@ -100,6 +100,7 @@ type tunSchema struct {
+ 	ExcludeMACAddress                     *[]string       `yaml:"exclude-mac-address" json:"exclude-mac-address,omitempty"`
+ 	EndpointIndependentNat                *bool           `yaml:"endpoint-independent-nat" json:"endpoint-independent-nat,omitempty"`
+ 	UDPTimeout                            *int64          `yaml:"udp-timeout" json:"udp-timeout,omitempty"`
++	UDPSessionLimit                       *int            `yaml:"udp-session-limit" json:"udp-session-limit,omitempty"`
+ 	ICMPTimeout                           *int64          `yaml:"icmp-timeout" json:"icmp-timeout,omitempty"`
+ 	CongestionController                  *string         `yaml:"congestion-controller" json:"congestion-controller,omitempty"`
+ 	FileDescriptor                        *int            `yaml:"file-descriptor" json:"file-descriptor"`
+@@ -268,6 +269,9 @@ func pointerOrDefaultTun(p *tunSchema, def LC.Tun) LC.Tun {
+ 		if p.UDPTimeout != nil {
+ 			def.UDPTimeout = *p.UDPTimeout
+ 		}
++		if p.UDPSessionLimit != nil {
++			def.UDPSessionLimit = *p.UDPSessionLimit
++		}
+ 		if p.ICMPTimeout != nil {
+ 			def.ICMPTimeout = *p.ICMPTimeout
+ 		}
+@@ -341,6 +345,15 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 
++	// checked before anything is applied
++	if general.Tun != nil && general.Tun.UDPSessionLimit != nil {
++		if err := tunnel.ValidateTUNUDPSessionLimit(*general.Tun.UDPSessionLimit); err != nil {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("tun udp-session-limit: "+err.Error()))
++			return
++		}
++	}
++
+ 	if general.AllowLan != nil {
+ 		listener.SetAllowLan(*general.AllowLan)
+ 	}
+@@ -380,6 +393,9 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
+ 	listener.ReCreateRedir(pointerOrDefault(general.RedirPort, ports.RedirPort), tunnel.Tunnel)
+ 	listener.ReCreateTProxy(pointerOrDefault(general.TProxyPort, ports.TProxyPort), tunnel.Tunnel)
+ 	listener.ReCreateMixed(pointerOrDefault(general.MixedPort, ports.MixedPort), tunnel.Tunnel)
++	if general.Tun != nil && general.Tun.UDPSessionLimit != nil {
++		_ = tunnel.SetTUNUDPSessionLimit(*general.Tun.UDPSessionLimit) // checked above
++	}
+ 	listener.ReCreateTun(pointerOrDefaultTun(general.Tun, listener.LastTunConf), tunnel.Tunnel)
+ 	listener.ReCreateShadowSocks(pointerOrDefault(general.ShadowSocksConfig, ports.ShadowSocksConfig), tunnel.Tunnel)
+ 	listener.ReCreateVmess(pointerOrDefault(general.VmessConfig, ports.VmessConfig), tunnel.Tunnel)
+diff --git a/hub/route/tun_udp_session_limit_test.go b/hub/route/tun_udp_session_limit_test.go
+new file mode 100644
+index 00000000..b2060b33
+--- /dev/null
++++ b/hub/route/tun_udp_session_limit_test.go
+@@ -0,0 +1,36 @@
++package route
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/metacubex/chi"
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++	"github.com/metacubex/mihomo/hub/executor"
++	"github.com/metacubex/mihomo/tunnel"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestPatchTunUDPSessionLimit(t *testing.T) {
++	router := chi.NewRouter()
++	router.Patch("/configs", patchConfigs)
++	patch := func(body string) int {
++		w := httptest.NewRecorder()
++		router.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/configs", strings.NewReader(body)))
++		return w.Code
++	}
++	t.Cleanup(func() { patch(`{"tun":{"enable":false,"udp-session-limit":0}}`) })
++
++	require.Equal(t, http.StatusNoContent, patch(`{"tun":{"enable":false,"udp-session-limit":200}}`))
++	require.Equal(t, 200, tunnel.TUNUDPSessionLimit())
++	require.Equal(t, 200, executor.GetGeneral().Tun.UDPSessionLimit)
++
++	require.Equal(t, http.StatusBadRequest, patch(`{"tun":{"enable":false,"udp-session-limit":-1}}`))
++	require.Equal(t, http.StatusNoContent, patch(`{"tun":{"enable":false}}`), "a patch without the key keeps the limit")
++	require.Equal(t, 200, tunnel.TUNUDPSessionLimit())
++
++	require.Equal(t, http.StatusNoContent, patch(`{"tun":{"enable":false,"udp-session-limit":0}}`))
++	require.Equal(t, tunnel.DefaultTUNUDPSessionLimit, tunnel.TUNUDPSessionLimit())
++}
+diff --git a/listener/config/tun.go b/listener/config/tun.go
+index 3cfa17a5..2e6c94b3 100644
+--- a/listener/config/tun.go
++++ b/listener/config/tun.go
+@@ -52,6 +52,7 @@ type Tun struct {
+ 	ExcludeMACAddress                     []string       `yaml:"exclude-mac-address" json:"exclude-mac-address,omitempty"`
+ 	EndpointIndependentNat                bool           `yaml:"endpoint-independent-nat" json:"endpoint-independent-nat,omitempty"`
+ 	UDPTimeout                            int64          `yaml:"udp-timeout" json:"udp-timeout,omitempty"`
++	UDPSessionLimit                       int            `yaml:"udp-session-limit" json:"udp-session-limit,omitempty"`
+ 	ICMPTimeout                           int64          `yaml:"icmp-timeout" json:"icmp-timeout,omitempty"`
+ 	DisableICMPForwarding                 bool           `yaml:"disable-icmp-forwarding" json:"disable-icmp-forwarding,omitempty"`
+ 	CongestionController                  string         `yaml:"congestion-controller" json:"congestion-controller,omitempty"`
+@@ -97,6 +98,9 @@ func (t *Tun) Sort() {
+ 	slices.SortFunc(t.Inet6RouteExcludeAddress, netipx.ComparePrefix)
+ }
+ 
++// Equal reports whether the TUN device can stay as it is on a reload. It leaves
++// out UDPSessionLimit, which is not the device's but bounds the sessions of all
++// TUN inbounds, see tunnel.SetTUNUDPSessionLimit.
+ func (t *Tun) Equal(other Tun) bool {
+ 	if t.Enable != other.Enable {
+ 		return false
+@@ -156,6 +160,9 @@ func (t *Tun) Equal(other Tun) bool {
+ 	if !slices.Equal(t.RouteAddress, other.RouteAddress) {
+ 		return false
+ 	}
++	if !slices.Equal(t.LoopbackAddress, other.LoopbackAddress) {
++		return false
++	}
+ 	if t.StrictRoute != other.StrictRoute {
+ 		return false
+ 	}
+@@ -189,6 +196,18 @@ func (t *Tun) Equal(other Tun) bool {
+ 	if !slices.Equal(t.ExcludeUIDRange, other.ExcludeUIDRange) {
+ 		return false
+ 	}
++	if !slices.Equal(t.ExcludeSrcPort, other.ExcludeSrcPort) {
++		return false
++	}
++	if !slices.Equal(t.ExcludeSrcPortRange, other.ExcludeSrcPortRange) {
++		return false
++	}
++	if !slices.Equal(t.ExcludeDstPort, other.ExcludeDstPort) {
++		return false
++	}
++	if !slices.Equal(t.ExcludeDstPortRange, other.ExcludeDstPortRange) {
++		return false
++	}
+ 	if !slices.Equal(t.IncludeAndroidUser, other.IncludeAndroidUser) {
+ 		return false
+ 	}
+diff --git a/listener/config/tun_test.go b/listener/config/tun_test.go
+new file mode 100644
+index 00000000..ea4a5275
+--- /dev/null
++++ b/listener/config/tun_test.go
+@@ -0,0 +1,47 @@
++package config
++
++import (
++	"reflect"
++	"testing"
++)
++
++// TestTunEqualComparesEveryField changes one field at a time and expects
++// Equal to notice, so a field added to Tun but not to Equal (which would keep
++// a reload from applying it) fails here.
++func TestTunEqualComparesEveryField(t *testing.T) {
++	typ := reflect.TypeOf(Tun{})
++	for i := 0; i < typ.NumField(); i++ {
++		field := typ.Field(i)
++		t.Run(field.Name, func(t *testing.T) {
++			var base, changed Tun
++			v := reflect.ValueOf(&changed).Elem().Field(i)
++			switch v.Kind() {
++			case reflect.Bool:
++				v.SetBool(true)
++			case reflect.String:
++				v.SetString("x")
++			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
++				v.SetInt(1)
++			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
++				v.SetUint(1)
++			case reflect.Slice:
++				v.Set(reflect.MakeSlice(v.Type(), 1, 1))
++			default:
++				t.Fatalf("no test value for %s of kind %s", field.Name, v.Kind())
++			}
++			if field.Name == "UDPSessionLimit" {
++				// applied by updateTun and PATCH /configs, not by the TUN device
++				if !base.Equal(changed) {
++					t.Fatal("a new session limit would recreate the TUN device")
++				}
++				return
++			}
++			if base.Equal(changed) {
++				t.Fatalf("Equal ignores %s", field.Name)
++			}
++			if !changed.Equal(changed) {
++				t.Fatalf("Equal is not reflexive for %s", field.Name)
++			}
++		})
++	}
++}
+diff --git a/tunnel/connection.go b/tunnel/connection.go
+index 3a66a76e..e05ac769 100644
+--- a/tunnel/connection.go
++++ b/tunnel/connection.go
+@@ -165,12 +165,18 @@ func handleUDPToRemote(packet C.UDPPacket, pc C.PacketConn, addr *net.UDPAddr) e
+ 	return nil
+ }
+ 
+-func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSender, key string, oAddrPort netip.AddrPort) {
++func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSender, key string, oAddrPort netip.AddrPort, session *udpSession) {
+ 	defer func() {
++		session.retire()
+ 		sender.Close()
++		// off the table before the outbound is closed, which may take a while:
++		// the next datagram opens a new session instead of going to this one
++		natTable.DeleteSender(key, sender, func(rAddr string, conn *net.UDPConn) {
++			_ = conn.Close()
++			log.Debugln("Closing TProxy local conn... lAddr=%s rAddr=%s", key, rAddr)
++		})
+ 		_ = pc.Close()
+-		closeAllLocalCoon(key)
+-		natTable.Delete(key)
++		session.release()
+ 	}()
+ 
+ 	for {
+@@ -179,6 +185,7 @@ func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSen
+ 		if err != nil {
+ 			return
+ 		}
++		session.touch()
+ 
+ 		fromUDPAddr, isUDPAddr := from.(*net.UDPAddr)
+ 		if !isUDPAddr {
+@@ -207,16 +214,6 @@ func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSen
+ 	}
+ }
+ 
+-func closeAllLocalCoon(lAddr string) {
+-	natTable.RangeForLocalConn(lAddr, func(key string, value *net.UDPConn) bool {
+-		conn := value
+-
+-		conn.Close()
+-		log.Debugln("Closing TProxy local conn... lAddr=%s rAddr=%s", lAddr, key)
+-		return true
+-	})
+-}
+-
+ func handleSocket(inbound, outbound net.Conn) {
+ 	N.Relay(inbound, outbound)
+ }
+diff --git a/tunnel/dns_dialer.go b/tunnel/dns_dialer.go
+index c409a298..fdc2df56 100644
+--- a/tunnel/dns_dialer.go
++++ b/tunnel/dns_dialer.go
+@@ -63,7 +63,7 @@ func (d *DNSDialer) DialContext(ctx context.Context, network, addr string) (net.
+ 				}
+ 				metadata.DstIP = dstIP
+ 			}
+-			proxyAdapter, rule, err = resolveMetadata(metadata)
++			proxyAdapter, rule, err = resolveMetadata(context.Background(), metadata)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -153,7 +153,7 @@ func (d *DNSDialer) ListenPacket(ctx context.Context, network, addr string) (net
+ 	var rule C.Rule
+ 	if proxyAdapter == nil {
+ 		if proxyName == DnsRespectRules {
+-			proxyAdapter, rule, err = resolveMetadata(metadata)
++			proxyAdapter, rule, err = resolveMetadata(context.Background(), metadata)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+diff --git a/tunnel/export_test.go b/tunnel/export_test.go
+new file mode 100644
+index 00000000..90382bd5
+--- /dev/null
++++ b/tunnel/export_test.go
+@@ -0,0 +1,13 @@
++package tunnel
++
++// OverrideTUNUDPSessionLimit changes the limit on TUN UDP sessions until the
++// returned function restores the previous one.
++func OverrideTUNUDPSessionLimit(limit int) (restore func()) {
++	previous := tunUDPSessions.setLimit(limit)
++	return func() { tunUDPSessions.setLimit(previous) }
++}
++
++// TUNUDPSessionCount returns how many TUN UDP sessions count against the limit.
++func TUNUDPSessionCount() int {
++	return tunUDPSessions.count()
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index c2fd3d78..1ad2a54f 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -321,7 +321,9 @@ func preHandleMetadata(metadata *C.Metadata) error {
+ 	return nil
+ }
+ 
+-func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
++// resolveMetadata finds the proxy for metadata. ctx only bounds the lookup of
++// the host an IP rule asks for.
++func resolveMetadata(ctx context.Context, metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err error) {
+ 	if metadata.SpecialProxy != "" {
+ 		var exist bool
+ 		proxy, exist = proxies[metadata.SpecialProxy]
+@@ -343,7 +345,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
+ 	helper := C.RuleMatchHelper{
+ 		ResolveIP: func() {
+ 			if !resolved && metadata.Host != "" && !metadata.Resolved() {
+-				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
++				ctx, cancel := context.WithTimeout(ctx, resolver.DefaultDNSTimeout)
+ 				defer cancel()
+ 				ip, err := resolver.ResolveIP(ctx, metadata.Host)
+ 				if err != nil {
+@@ -445,14 +447,22 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 	}
+ 
+ 	key := packet.Key()
++	var session *udpSession
+ 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
++		session = newUDPSession(metadata)
+ 		sender := newPacketSender()
+ 		if sniffingEnable && snifferDispatcher.Enable() {
+-			return snifferDispatcher.UDPSniff(packet, sender)
++			return session.wrap(snifferDispatcher.UDPSniff(packet, sender))
+ 		}
+-		return sender
++		return session.wrap(sender)
+ 	})
+ 	if !loaded {
++		if !session.open(key) {
++			sender.Close()
++			natTable.DeleteSender(key, sender, nil)
++			packet.Drop()
++			return
++		}
+ 		dial := func() (C.PacketConn, C.WriteBackProxy, error) {
+ 			originMetadata := metadata  // save origin metadata
+ 			metadata = metadata.Clone() // don't modify PacketAdapter's metadata
+@@ -461,11 +471,14 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 				log.Warnln("[UDP] DoSniff error: %s", err.Error())
+ 				return nil, nil, err
+ 			}
++			if session.context().Err() != nil {
++				return nil, nil, errUDPSessionClosed
++			}
+ 
+ 			_ = preHandleMetadata(metadata) // error was pre-checked
+ 
+ 			dialStart := time.Now()
+-			proxy, rule, err := resolveMetadata(metadata)
++			proxy, rule, err := resolveMetadata(session.context(), metadata)
+ 			if err != nil {
+ 				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
+ 				recordFailed(metadata, metadata, rule, nil, err, dialStart)
+@@ -473,37 +486,51 @@ func handleUDPConn(packet C.PacketAdapter) {
+ 			}
+ 
+ 			dialMetadata := metadata.Pure()
+-			ctx, cancel := context.WithTimeout(context.Background(), C.DefaultUDPTimeout)
++			ctx, cancel := context.WithTimeout(session.context(), C.DefaultUDPTimeout)
+ 			defer cancel()
+ 			rawPc, err := retry(ctx, func(ctx context.Context) (C.PacketConn, error) {
+ 				return proxy.ListenPacketContext(ctx, dialMetadata)
+ 			}, func(err error) {
+-				logMetadataErr(metadata, rule, proxy, err)
++				if session.context().Err() == nil { // not a dial the session limit gave up
++					logMetadataErr(metadata, rule, proxy, err)
++				}
+ 			})
+ 			if err != nil {
+-				recordFailed(metadata, dialMetadata, rule, proxy, err, dialStart)
++				if session.context().Err() == nil {
++					recordFailed(metadata, dialMetadata, rule, proxy, err, dialStart)
++				}
+ 				return nil, nil, err
+ 			}
+ 			logMetadata(metadata, rule, rawPc)
+ 
+ 			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
++			if !session.attach(pc, metadata) {
++				_ = pc.Close()
++				return nil, nil, errUDPSessionClosed
++			}
+ 
+ 			sender.AddMapping(originMetadata, dialMetadata)
+ 			oAddrPort := dialMetadata.AddrPort()
+ 			writeBackProxy := nat.NewWriteBackProxy(packet)
+ 
+-			go handleUDPToLocal(writeBackProxy, pc, sender, key, oAddrPort)
++			go handleUDPToLocal(writeBackProxy, pc, sender, key, oAddrPort, session)
+ 			return pc, writeBackProxy, nil
+ 		}
+ 
+ 		go func() {
++			if err := session.wait(); err != nil {
++				sender.Close()
++				natTable.DeleteSender(key, sender, nil)
++				return
++			}
++			defer session.release()
+ 			pc, proxy, err := dial()
+ 			if err != nil {
+ 				sender.Close()
+-				natTable.Delete(key)
++				natTable.DeleteSender(key, sender, nil)
+ 				return
+ 			}
+-			sender.Process(pc, proxy)
++			sender.Process(session.countSends(pc), proxy)
+ 		}()
+ 	}
+ 	sender.Send(packet) // nonblocking
+@@ -562,7 +589,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 	}
+ 
+ 	dialStart := time.Now()
+-	proxy, rule, err := resolveMetadata(metadata)
++	proxy, rule, err := resolveMetadata(context.Background(), metadata)
+ 	if err != nil {
+ 		log.Warnln("[Metadata] parse failed: %s", err.Error())
+ 		recordFailed(metadata, metadata, rule, nil, err, dialStart)
+diff --git a/tunnel/udp_e2e_test.go b/tunnel/udp_e2e_test.go
+new file mode 100644
+index 00000000..1255ff41
+--- /dev/null
++++ b/tunnel/udp_e2e_test.go
+@@ -0,0 +1,99 @@
++package tunnel_test
++
++import (
++	"bytes"
++	"net"
++	"net/netip"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Helpers of the tests that send datagrams through the tunnel to real UDP
++// sockets on loopback.
++
++type e2ePacket struct {
++	data []byte
++	src  *net.UDPAddr
++}
++
++func (p *e2ePacket) Data() []byte                                { return p.data }
++func (p *e2ePacket) WriteBack(b []byte, _ net.Addr) (int, error) { return len(b), nil }
++func (p *e2ePacket) Drop()                                       {}
++func (p *e2ePacket) LocalAddr() net.Addr                         { return p.src }
++
++type e2eNode struct {
++	conn *net.UDPConn
++	addr netip.AddrPort
++}
++
++func newE2ENode(t *testing.T) *e2eNode {
++	t.Helper()
++	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = conn.Close() })
++	return &e2eNode{conn: conn, addr: conn.LocalAddr().(*net.UDPAddr).AddrPort()}
++}
++
++// received collects what arrives until nothing has for a while
++func (n *e2eNode) received() [][]byte {
++	var got [][]byte
++	buf := make([]byte, 2048)
++	for {
++		_ = n.conn.SetReadDeadline(time.Now().Add(700 * time.Millisecond))
++		size, _, err := n.conn.ReadFromUDP(buf)
++		if err != nil {
++			return got
++		}
++		got = append(got, bytes.Clone(buf[:size]))
++	}
++}
++
++func send(src netip.AddrPort, dst *e2eNode, data []byte) {
++	metadata := &C.Metadata{
++		NetWork: C.UDP,
++		Type:    C.TUN,
++		SrcIP:   src.Addr(),
++		SrcPort: src.Port(),
++		DstIP:   dst.addr.Addr(),
++		DstPort: dst.addr.Port(),
++	}
++	packet := &e2ePacket{data: bytes.Clone(data), src: net.UDPAddrFromAddrPort(src)}
++	tunnel.Tunnel.HandleUDPPacket(packet, metadata)
++	// keep the order of arrival at the sockets readable in the assertions
++	time.Sleep(20 * time.Millisecond)
++}
++
++func sendAs(src netip.AddrPort, inName, inUser string, dst *e2eNode, data []byte) {
++	metadata := &C.Metadata{
++		NetWork: C.UDP,
++		Type:    C.SOCKS5,
++		SrcIP:   src.Addr(),
++		SrcPort: src.Port(),
++		DstIP:   dst.addr.Addr(),
++		DstPort: dst.addr.Port(),
++		InName:  inName,
++		InUser:  inUser,
++	}
++	packet := &e2ePacket{data: bytes.Clone(data), src: net.UDPAddrFromAddrPort(src)}
++	tunnel.Tunnel.HandleUDPPacket(packet, metadata)
++	time.Sleep(20 * time.Millisecond)
++}
++
++// closeUDPSessions closes the UDP sessions a test left open. Taking them from
++// the connection manager also orders their setup (which reads the resolver
++// globals) before whatever the next test changes; without it the race
++// detector reports those reads against the next test's writes.
++func closeUDPSessions() {
++	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
++		if md := c.Info().Metadata; md != nil && md.NetWork == C.UDP {
++			_ = c.Close()
++		}
++		return true
++	})
++}
+diff --git a/tunnel/udp_session_bench_test.go b/tunnel/udp_session_bench_test.go
+new file mode 100644
+index 00000000..b426c7ee
+--- /dev/null
++++ b/tunnel/udp_session_bench_test.go
+@@ -0,0 +1,164 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"context"
++	"encoding/binary"
++	"net"
++	"net/netip"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/log"
++	RC "github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/tunnel"
++)
++
++// sinkOutbound has UDP sessions without a socket: they take every datagram and
++// answer none.
++type sinkOutbound struct {
++	*outbound.Direct
++	sent chan struct{}
++}
++
++// wait takes one sent datagram.
++func (o *sinkOutbound) wait(b *testing.B) {
++	select {
++	case <-o.sent:
++		return
++	default:
++	}
++	select {
++	case <-o.sent:
++	case <-time.After(5 * time.Second):
++		b.Fatal("a datagram was lost")
++	}
++}
++
++func (o *sinkOutbound) ListenPacketContext(context.Context, *C.Metadata) (C.PacketConn, error) {
++	return outbound.NewPacketConn(&sinkPacketConn{sent: o.sent, done: make(chan struct{})}, o), nil
++}
++
++type sinkPacketConn struct {
++	sent chan struct{}
++	done chan struct{}
++	once sync.Once
++}
++
++func (c *sinkPacketConn) ReadFrom([]byte) (int, net.Addr, error) {
++	<-c.done
++	return 0, nil, net.ErrClosed
++}
++
++func (c *sinkPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
++	c.sent <- struct{}{}
++	return len(b), nil
++}
++
++func (c *sinkPacketConn) Close() error {
++	c.once.Do(func() { close(c.done) })
++	return nil
++}
++
++func (c *sinkPacketConn) LocalAddr() net.Addr              { return &net.UDPAddr{} }
++func (c *sinkPacketConn) SetDeadline(time.Time) error      { return nil }
++func (c *sinkPacketConn) SetReadDeadline(time.Time) error  { return nil }
++func (c *sinkPacketConn) SetWriteDeadline(time.Time) error { return nil }
++
++func setupSinkTunnel(b *testing.B) *sinkOutbound {
++	b.Helper()
++	level := log.Level()
++	log.SetLevel(log.SILENT)
++	o := &sinkOutbound{Direct: outbound.NewDirect(), sent: make(chan struct{}, 64)}
++	tunnel.UpdateProxies(map[string]C.Proxy{"DIRECT": adapter.NewProxy(o)}, nil)
++	tunnel.UpdateRules([]C.Rule{RC.NewMatch("DIRECT")}, nil, nil)
++	tunnel.OnRunning()
++	b.Cleanup(func() {
++		tunnel.OnSuspend()
++		tunnel.UpdateRules(nil, nil, nil)
++		for deadline := time.Now().Add(5 * time.Second); tunnel.TUNUDPSessionCount() > 0 && time.Now().Before(deadline); {
++			closeUDPSessions()
++			time.Sleep(time.Millisecond)
++		}
++		log.SetLevel(level)
++	})
++	return o
++}
++
++func sinkPacket(client uint32, typ C.Type) (*e2ePacket, *C.Metadata) {
++	var ip [4]byte
++	binary.BigEndian.PutUint32(ip[:], 10<<24|client)
++	src := netip.AddrPortFrom(netip.AddrFrom4(ip), 5000)
++	return &e2ePacket{data: []byte("x"), src: net.UDPAddrFromAddrPort(src)}, &C.Metadata{
++		NetWork: C.UDP, Type: typ,
++		SrcIP: src.Addr(), SrcPort: src.Port(),
++		DstIP: netip.AddrFrom4([4]byte{127, 0, 0, 1}), DstPort: 9,
++	}
++}
++
++// BenchmarkUDPDatagram sends datagrams of one established session, 32 at a
++// time, from the inbound to the outbound; SOCKS5 sessions are not limited.
++func BenchmarkUDPDatagram(b *testing.B) {
++	for _, bench := range []struct {
++		name string
++		typ  C.Type
++	}{{"TUN", C.TUN}, {"SOCKS5", C.SOCKS5}} {
++		b.Run(bench.name, func(b *testing.B) {
++			o := setupSinkTunnel(b)
++			packet, metadata := sinkPacket(sinkClient.Add(1), bench.typ) // not the session of an earlier run
++			tunnel.Tunnel.HandleUDPPacket(packet, metadata)
++			o.wait(b)
++			b.ReportAllocs()
++			b.ResetTimer()
++			inFlight := 0
++			for range b.N {
++				if inFlight == 32 {
++					o.wait(b)
++					inFlight--
++				}
++				tunnel.Tunnel.HandleUDPPacket(packet, metadata)
++				inFlight++
++			}
++			for ; inFlight > 0; inFlight-- {
++				o.wait(b)
++			}
++		})
++	}
++}
++
++// sinkClient numbers the clients.
++var sinkClient atomic.Uint32
++
++// BenchmarkUDPNewSessionAtLimit opens a session per datagram while the default
++// number of sessions is open, so that each one needs another to be closed.
++func BenchmarkUDPNewSessionAtLimit(b *testing.B) {
++	o := setupSinkTunnel(b)
++	open := func() {
++		packet, metadata := sinkPacket(sinkClient.Add(1), C.TUN)
++		tunnel.Tunnel.HandleUDPPacket(packet, metadata)
++	}
++	for range tunnel.DefaultTUNUDPSessionLimit {
++		open()
++		o.wait(b)
++	}
++	b.ReportAllocs()
++	b.ResetTimer()
++	inFlight := 0
++	for range b.N {
++		if inFlight == 32 {
++			o.wait(b)
++			inFlight--
++		}
++		open()
++		inFlight++
++	}
++	for ; inFlight > 0; inFlight-- {
++		o.wait(b)
++	}
++}
+diff --git a/tunnel/udp_session_fd_linux_test.go b/tunnel/udp_session_fd_linux_test.go
+new file mode 100644
+index 00000000..d794cf52
+--- /dev/null
++++ b/tunnel/udp_session_fd_linux_test.go
+@@ -0,0 +1,72 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"context"
++	"os"
++	"runtime"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/tunnel"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func openDescriptors(t *testing.T) int {
++	t.Helper()
++	entries, err := os.ReadDir("/proc/self/fd")
++	require.NoError(t, err)
++	return len(entries)
++}
++
++// The limit seen from the system: the descriptors, goroutines and memory of a
++// burst of sessions with a slow Close stay within it, and all come back.
++func TestTUNUDPLimitBoundsDescriptors(t *testing.T) {
++	const limit, sources = 64, 3000
++	o := &meteredOutbound{close: func(uint16) { time.Sleep(20 * time.Millisecond) }}
++	setupMeteredTunnel(t, limit, o)
++	node := newE2ENode(t)
++	sendFrom(45999, node, []byte("warm up")) // the workers and the poller
++	requireReceive(t, node, "warm up", 2*time.Second)
++
++	var before, after runtime.MemStats
++	runtime.GC()
++	runtime.ReadMemStats(&before)
++	descriptors, goroutines := openDescriptors(t), runtime.NumGoroutine()
++
++	ctx, stop := context.WithCancel(context.Background())
++	peaks := make(chan [2]int)
++	go func() {
++		var peak [2]int
++		for ctx.Err() == nil {
++			if entries, err := os.ReadDir("/proc/self/fd"); err == nil {
++				peak[0] = max(peak[0], len(entries))
++			}
++			peak[1] = max(peak[1], runtime.NumGoroutine())
++			time.Sleep(time.Millisecond)
++		}
++		peaks <- peak
++	}()
++	for i := range sources {
++		sendFrom(uint16(46000+i), node, []byte("x"))
++		time.Sleep(300 * time.Microsecond)
++	}
++	runtime.ReadMemStats(&after)
++	stop()
++	peak := <-peaks
++	t.Logf("%d sources, limit %d: descriptors %d -> peak %d, goroutines %d -> peak %d, heap and stacks in use %d -> %d KiB",
++		sources, limit, descriptors, peak[0], goroutines, peak[1],
++		(before.HeapInuse+before.StackInuse)>>10, (after.HeapInuse+after.StackInuse)>>10)
++	// one is the warm-up session, already in the count at the start
++	assert.LessOrEqual(t, peak[0], descriptors+limit-1+8)
++
++	tunnel.OnSuspend()
++	require.Eventually(t, func() bool {
++		closeUDPSessions()
++		return tunnel.TUNUDPSessionCount() == 0 && openDescriptors(t) <= descriptors
++	}, 10*time.Second, 10*time.Millisecond, "%d descriptors, %d at the start", openDescriptors(t), descriptors)
++	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= goroutines }, 5*time.Second, 10*time.Millisecond)
++}
+diff --git a/tunnel/udp_session_lifetime_test.go b/tunnel/udp_session_lifetime_test.go
+new file mode 100644
+index 00000000..4c3f403c
+--- /dev/null
++++ b/tunnel/udp_session_lifetime_test.go
+@@ -0,0 +1,390 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"bytes"
++	"context"
++	"encoding/hex"
++	"errors"
++	"net"
++	"net/netip"
++	"runtime"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/component/sniffer"
++	C "github.com/metacubex/mihomo/constant"
++	snifferTypes "github.com/metacubex/mihomo/constant/sniffer"
++	"github.com/metacubex/mihomo/rules"
++	"github.com/metacubex/mihomo/tunnel"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// meteredOutbound is DIRECT that counts what its UDP sessions really hold: a
++// dial until it returns, a socket until its Close returns.
++type meteredOutbound struct {
++	*outbound.Direct
++
++	dialing, held, peak, canceled atomic.Int64
++
++	// the hooks are nil or safe for concurrent use
++	dial  func(ctx context.Context, src uint16) error
++	write func(src uint16) error
++	close func(src uint16) // before the socket is closed
++	after func(src uint16) // after it, still inside Close
++}
++
++func (o *meteredOutbound) hold() {
++	n := o.held.Add(1)
++	for {
++		peak := o.peak.Load()
++		if n <= peak || o.peak.CompareAndSwap(peak, n) {
++			return
++		}
++	}
++}
++
++func (o *meteredOutbound) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {
++	o.hold()
++	o.dialing.Add(1)
++	defer o.dialing.Add(-1)
++	if o.dial != nil {
++		if err := o.dial(ctx, metadata.SrcPort); err != nil {
++			if errors.Is(ctx.Err(), context.Canceled) {
++				o.canceled.Add(1)
++			}
++			o.held.Add(-1)
++			return nil, err
++		}
++	}
++	pc, err := o.Direct.ListenPacketContext(ctx, metadata)
++	if err != nil {
++		o.held.Add(-1)
++		return nil, err
++	}
++	return &meteredPacketConn{PacketConn: pc, o: o, src: metadata.SrcPort}, nil
++}
++
++type meteredPacketConn struct {
++	C.PacketConn
++	o    *meteredOutbound
++	src  uint16
++	once sync.Once
++}
++
++func (c *meteredPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
++	if c.o.write != nil {
++		if err := c.o.write(c.src); err != nil {
++			return 0, err
++		}
++	}
++	return c.PacketConn.WriteTo(b, addr)
++}
++
++func (c *meteredPacketConn) Close() error {
++	c.once.Do(func() {
++		if c.o.close != nil {
++			c.o.close(c.src)
++		}
++		_ = c.PacketConn.Close()
++		if c.o.after != nil {
++			c.o.after(c.src)
++		}
++		c.o.held.Add(-1)
++	})
++	return nil
++}
++
++func setupMeteredTunnel(t *testing.T, limit int, o *meteredOutbound) {
++	t.Helper()
++	o.Direct = outbound.NewDirect()
++	match, err := rules.ParseRule("MATCH", "", "DIRECT", nil, nil)
++	require.NoError(t, err)
++	tunnel.UpdateProxies(map[string]C.Proxy{"DIRECT": adapter.NewProxy(o)}, nil)
++	tunnel.UpdateRules([]C.Rule{match}, nil, nil)
++	tunnel.OnRunning()
++	restore := tunnel.OverrideTUNUDPSessionLimit(limit)
++	t.Cleanup(func() {
++		tunnel.OnSuspend()
++		tunnel.UpdateRules(nil, nil, nil)
++		require.Eventually(t, func() bool {
++			closeUDPSessions()
++			return tunnel.TUNUDPSessionCount() == 0 && o.held.Load() == 0
++		}, 10*time.Second, 10*time.Millisecond, "%d sessions counted, %d outbounds held", tunnel.TUNUDPSessionCount(), o.held.Load())
++		restore()
++	})
++}
++
++// sendFrom sends data through TUN from a local port, without a pause.
++func sendFrom(port uint16, dst *e2eNode, data []byte) {
++	src := netip.AddrPortFrom(netip.MustParseAddr("192.168.1.40"), port)
++	tunnel.Tunnel.HandleUDPPacket(
++		&e2ePacket{data: bytes.Clone(data), src: net.UDPAddrFromAddrPort(src)},
++		&C.Metadata{
++			NetWork: C.UDP, Type: C.TUN,
++			SrcIP: src.Addr(), SrcPort: src.Port(),
++			DstIP: dst.addr.Addr(), DstPort: dst.addr.Port(),
++		})
++}
++
++func requireReceive(t *testing.T, node *e2eNode, want string, within time.Duration) {
++	t.Helper()
++	buf := make([]byte, 2048)
++	require.NoError(t, node.conn.SetReadDeadline(time.Now().Add(within)))
++	n, _, err := node.conn.ReadFromUDP(buf)
++	require.NoError(t, err, "waiting for %q", want)
++	require.Equal(t, want, string(buf[:n]))
++}
++
++// A socket whose Close has not returned is still a socket: with a slow Close
++// the limit must hold for the sessions being closed too.
++func TestTUNUDPLimitCountsClosingSockets(t *testing.T) {
++	o := &meteredOutbound{close: func(uint16) { time.Sleep(100 * time.Millisecond) }}
++	setupMeteredTunnel(t, 8, o)
++	node := newE2ENode(t)
++	for port := range uint16(64) {
++		sendFrom(43000+port, node, []byte("x"))
++		time.Sleep(time.Millisecond)
++	}
++	time.Sleep(300 * time.Millisecond)
++	t.Logf("limit 8, peak of dialing, open and closing outbounds: %d", o.peak.Load())
++	assert.LessOrEqual(t, o.peak.Load(), int64(8))
++}
++
++// A session closed by the limit while it is dialed gives the dial up.
++func TestTUNUDPLimitCancelsPendingDial(t *testing.T) {
++	o := &meteredOutbound{dial: func(ctx context.Context, _ uint16) error {
++		<-ctx.Done()
++		return ctx.Err()
++	}}
++	setupMeteredTunnel(t, 4, o)
++	node := newE2ENode(t)
++	for port := range uint16(4) {
++		sendFrom(43100+port, node, []byte("x"))
++	}
++	require.Eventually(t, func() bool { return o.dialing.Load() == 4 }, 2*time.Second, time.Millisecond)
++	sendFrom(43104, node, []byte("x"))
++	time.Sleep(500 * time.Millisecond)
++	t.Logf("limit 4, canceled dials: %d, pending: %d, peak: %d", o.canceled.Load(), o.dialing.Load(), o.peak.Load())
++	assert.Equal(t, int64(1), o.canceled.Load(), "the dial of the closed session is canceled")
++	assert.LessOrEqual(t, o.peak.Load(), int64(4))
++}
++
++// Only a datagram that went out is activity: a session whose sends all fail
++// is closed before one that has exchanged datagrams since.
++func TestTUNUDPLimitIgnoresUnsentDatagrams(t *testing.T) {
++	const broken, working, fresh = 43201, 43202, 43203
++	var failed atomic.Int64
++	closed := make(chan uint16, 8)
++	o := &meteredOutbound{
++		write: func(src uint16) error {
++			if src == broken {
++				failed.Add(1)
++				return errors.New("unreachable")
++			}
++			return nil
++		},
++		close: func(src uint16) { closed <- src },
++	}
++	setupMeteredTunnel(t, 2, o)
++	node := newE2ENode(t)
++	sendFrom(broken, node, []byte("lost"))
++	require.Eventually(t, func() bool { return failed.Load() == 1 }, 2*time.Second, time.Millisecond)
++	time.Sleep(20 * time.Millisecond)
++	sendFrom(working, node, []byte("works"))
++	requireReceive(t, node, "works", 2*time.Second)
++	time.Sleep(20 * time.Millisecond)
++	sendFrom(broken, node, []byte("lost"))
++	require.Eventually(t, func() bool { return failed.Load() == 2 }, 2*time.Second, time.Millisecond)
++	sendFrom(fresh, node, []byte("fresh"))
++	select {
++	case src := <-closed:
++		assert.Equal(t, uint16(broken), src, "the session that sends nothing is closed")
++	case <-time.After(2 * time.Second):
++		t.Fatal("no session was closed")
++	}
++}
++
++// The next datagram of a closed session opens it again at once, not after the
++// old outbound is through with its Close, and the cleanup of the old session
++// leaves the new one alone.
++func TestTUNUDPSessionReopensDuringSlowClose(t *testing.T) {
++	const slow, other, third = 43301, 43302, 43303
++	release := make(chan struct{})
++	var releaseOnce sync.Once
++	unblock := func() { releaseOnce.Do(func() { close(release) }) }
++	var slowCloses, slowDials atomic.Int64
++	o := &meteredOutbound{
++		dial: func(_ context.Context, src uint16) error {
++			if src == slow {
++				slowDials.Add(1)
++			}
++			return nil
++		},
++		after: func(src uint16) {
++			if src == slow && slowCloses.Add(1) == 1 {
++				<-release
++			}
++		},
++	}
++	setupMeteredTunnel(t, 3, o)
++	t.Cleanup(unblock) // runs before the cleanup of setupMeteredTunnel
++	node := newE2ENode(t)
++	for _, port := range []uint16{slow, other, third} {
++		sendFrom(port, node, []byte("open"))
++		requireReceive(t, node, "open", 2*time.Second)
++		time.Sleep(5 * time.Millisecond)
++	}
++	sendFrom(43304, node, []byte("evicts the slow one"))
++	require.Eventually(t, func() bool { return slowCloses.Load() == 1 }, 2*time.Second, time.Millisecond)
++	requireReceive(t, node, "evicts the slow one", 2*time.Second)
++
++	sendFrom(slow, node, []byte("again"))
++	requireReceive(t, node, "again", 2*time.Second)
++	unblock()
++	time.Sleep(100 * time.Millisecond)
++	sendFrom(slow, node, []byte("still there"))
++	requireReceive(t, node, "still there", 2*time.Second)
++	assert.Equal(t, int64(2), slowDials.Load(), "the cleanup of the old session closed the new one")
++}
++
++// A session that waits for the rest of a QUIC handshake is given up as well:
++// the sniff ends and nothing is dialed.
++func TestTUNUDPLimitCancelsPendingSniff(t *testing.T) {
++	var dials atomic.Int64
++	o := &meteredOutbound{dial: func(context.Context, uint16) error { dials.Add(1); return nil }}
++	setupMeteredTunnel(t, 1, o)
++	dispatcher, err := sniffer.NewDispatcher(&sniffer.Config{
++		Enable:      true,
++		ParsePureIp: true,
++		Sniffers:    map[snifferTypes.Type]sniffer.SnifferConfig{snifferTypes.QUIC: {}},
++	})
++	require.NoError(t, err)
++	off, err := sniffer.NewDispatcher(&sniffer.Config{})
++	require.NoError(t, err)
++	tunnel.UpdateSniffer(dispatcher)
++	t.Cleanup(func() { tunnel.UpdateSniffer(off) })
++
++	node := newE2ENode(t)
++	// sendFrom sends to the port of node, which the sniffer does not cover, so
++	// the datagram for the sniffer goes to 443, where nothing answers
++	quic := *node
++	quic.addr = netip.AddrPortFrom(node.addr.Addr(), 443)
++	// a 0-RTT packet: the ClientHello is still to come
++	zeroRTT, err := hex.DecodeString("de0000000108c2751a596bd51c6e004041948ab7d9d493e9e1e9902a7734534fb9eaddc70ca7f821d1b5" +
++		"8a406b23ba9db1d03266ae74765b03fac21c284fd50cb0a3d1ca71d8c3cabef5553dd1cb748ac662")
++	require.NoError(t, err)
++	sendFrom(43401, &quic, zeroRTT)
++	time.Sleep(100 * time.Millisecond)
++	require.Zero(t, dials.Load(), "the session waits for the sniffer")
++	require.Equal(t, 1, tunnel.TUNUDPSessionCount())
++
++	start := time.Now()
++	sendFrom(43402, node, []byte("next"))
++	requireReceive(t, node, "next", 2*time.Second)
++	assert.Less(t, time.Since(start), time.Second, "sniffing gives up after 3 s by itself")
++	assert.EqualValues(t, 1, dials.Load(), "the session closed while sniffed is not dialed")
++}
++
++// Many sessions at once from many inbound goroutines, with a slow dial and a
++// slow Close, over a reload that lowers and raises the limit.
++func TestTUNUDPLimitConcurrentBurst(t *testing.T) {
++	const limit, sources = 64, 2000
++	o := &meteredOutbound{
++		dial:  func(context.Context, uint16) error { time.Sleep(time.Millisecond); return nil },
++		close: func(uint16) { time.Sleep(2 * time.Millisecond) },
++	}
++	setupMeteredTunnel(t, limit, o)
++	node := newE2ENode(t)
++	goroutines := runtime.NumGoroutine()
++	var peakGoroutines int
++	var wg sync.WaitGroup
++	for worker := range 8 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for round := range 2 {
++				for i := worker; i < sources; i += 8 {
++					sendFrom(uint16(44000+i), node, []byte{byte(round)})
++					if i%64 == worker {
++						time.Sleep(time.Millisecond)
++					}
++				}
++			}
++		}()
++	}
++	done := make(chan struct{})
++	go func() { wg.Wait(); close(done) }()
++	for running := true; running; {
++		select {
++		case <-done:
++			running = false
++		case <-time.After(5 * time.Millisecond):
++			require.NoError(t, tunnel.SetTUNUDPSessionLimit(limit/2))
++			require.NoError(t, tunnel.SetTUNUDPSessionLimit(limit))
++		}
++		peakGoroutines = max(peakGoroutines, runtime.NumGoroutine()-goroutines)
++	}
++	t.Logf("peak outbounds %d, peak goroutines over the start %d", o.peak.Load(), peakGoroutines)
++	assert.LessOrEqual(t, o.peak.Load(), int64(limit))
++	// the slots with dial, reader and closer, the queue, the waiting sessions
++	assert.LessOrEqual(t, peakGoroutines, 3*limit+64+2*limit+32)
++
++	// everything still works, and nothing is left when the sessions end
++	time.Sleep(50 * time.Millisecond)
++	o.peak.Store(0)
++	for _, b := range node.received() {
++		require.Len(t, b, 1)
++	}
++	sendFrom(43999, node, []byte("after"))
++	requireReceive(t, node, "after", 2*time.Second)
++	tunnel.OnSuspend()
++	require.Eventually(t, func() bool {
++		closeUDPSessions()
++		return tunnel.TUNUDPSessionCount() == 0 && o.held.Load() == 0
++	}, 5*time.Second, 10*time.Millisecond)
++	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= goroutines+8 }, 5*time.Second, 10*time.Millisecond,
++		"%d goroutines, %d at the start", runtime.NumGoroutine(), goroutines)
++}
++
++// A suspended tunnel (a reload) opens no sessions, keeps those it has, and a
++// lower limit closes the oldest of them.
++func TestTUNUDPSessionsOverReload(t *testing.T) {
++	o := &meteredOutbound{}
++	setupMeteredTunnel(t, 4, o)
++	node := newE2ENode(t)
++	for port := range uint16(4) {
++		sendFrom(43500+port, node, []byte("open"))
++		requireReceive(t, node, "open", 2*time.Second)
++		time.Sleep(5 * time.Millisecond)
++	}
++	tunnel.OnSuspend()
++	sendFrom(43510, node, []byte("suspended"))
++	require.NoError(t, tunnel.SetTUNUDPSessionLimit(2))
++	require.Eventually(t, func() bool { return tunnel.TUNUDPSessionCount() == 2 && o.held.Load() == 2 }, 2*time.Second, time.Millisecond)
++	tunnel.OnRunning()
++	require.Eventually(t, func() bool {
++		return slices.Equal(udpSessionSources(C.TUN), []uint16{43502, 43503})
++	}, 2*time.Second, time.Millisecond, "%v", udpSessionSources(C.TUN))
++	sendFrom(43503, node, []byte("kept"))
++	requireReceive(t, node, "kept", 2*time.Second)
++	assert.EqualValues(t, 4, o.peak.Load())
++}
++
++func TestSetTUNUDPSessionLimit(t *testing.T) {
++	t.Cleanup(tunnel.OverrideTUNUDPSessionLimit(tunnel.TUNUDPSessionLimit()))
++	require.NoError(t, tunnel.SetTUNUDPSessionLimit(7))
++	assert.Equal(t, 7, tunnel.TUNUDPSessionLimit())
++	assert.Error(t, tunnel.SetTUNUDPSessionLimit(-1))
++	assert.Equal(t, 7, tunnel.TUNUDPSessionLimit())
++	require.NoError(t, tunnel.SetTUNUDPSessionLimit(0))
++	assert.Equal(t, tunnel.DefaultTUNUDPSessionLimit, tunnel.TUNUDPSessionLimit(), "0 is the default, not unlimited")
++}
+diff --git a/tunnel/udp_session_limit.go b/tunnel/udp_session_limit.go
+new file mode 100644
+index 00000000..2bc428ca
+--- /dev/null
++++ b/tunnel/udp_session_limit.go
+@@ -0,0 +1,582 @@
++package tunnel
++
++import (
++	"container/list"
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/log"
++
++	"golang.org/x/exp/slices"
++)
++
++// DefaultTUNUDPSessionLimit is how many UDP sessions TUN keeps open at once.
++//
++// TUN sees every local socket that sends through it as a session of its own,
++// and each session holds its own outbound: a local UDP port for DIRECT and the
++// plain UDP proxies, a TCP connection for the UDP-over-TCP ones. The session
++// lives for udpTimeout after its last datagram, long after the application
++// closed its socket, so an application that sends from many short-lived
++// sockets makes the core hold a port for each of them for a minute, next to
++// the ports of the application's own sockets. Windows gives all programs
++// 16384 ephemeral ports by default (49152-65535); a burst like that can use
++// them up, and then no program can open a socket (Tcpip events 4266 for UDP
++// and 4231 for TCP). The limit is a quarter of that range.
++//
++// The limit bounds the outbounds that exist, not only the sessions in use. A
++// session takes a slot before it dials and gives it back when its dial has
++// returned, its outbound's Close has returned and its goroutines have ended.
++//
++// When every slot is taken, the least recently active sessions are closed, as
++// the UDP NAT of upstream sing-tun does with its sessions: a session that keeps
++// exchanging datagrams stays, and a closed one is opened again by its next
++// datagram, from another local port. The new session waits for a slot in its
++// own goroutine, never on the packet path, and gives up after
++// C.DefaultUDPTimeout. If closed sessions do not give their slots back (a Close
++// that hangs), others are closed in their place, but only until a quarter of
++// the slots is stuck; from then on the open sessions are left alone and the new
++// ones are refused until a slot is free.
++//
++// A session counts as one, whatever its outbound holds. That is one socket or
++// connection, with one exception: a desync outbound with udp.stable-binding
++// shares sockets between voice sessions and keeps them for a while after those
++// ended. Those, at most desyncBindingMaxGroups per proxy, come on top of the limit.
++const DefaultTUNUDPSessionLimit = 4096
++
++const (
++	// udpSessionLogInterval spaces the log lines about closed sessions: during a
++	// burst the limit closes sessions again and again.
++	udpSessionLogInterval = 30 * time.Second
++
++	// udpSessionCloseGrace is how long a closing session is expected to give its
++	// slot back. After that another one is closed for the session that waits.
++	udpSessionCloseGrace = 250 * time.Millisecond
++)
++
++var (
++	errUDPSessionClosed = errors.New("UDP session closed by the TUN session limit")
++	errUDPSessionNoSlot = errors.New("no free UDP session within the TUN session limit")
++)
++
++// udpSessionClock is the start of the monotonic clock of session activity.
++var udpSessionClock = time.Now()
++
++// tunUDPSessions bounds the UDP sessions of TUN.
++var tunUDPSessions = newUDPSessionLimiter(DefaultTUNUDPSessionLimit)
++
++// ValidateTUNUDPSessionLimit checks a tun udp-session-limit.
++func ValidateTUNUDPSessionLimit(limit int) error {
++	if limit < 0 {
++		return fmt.Errorf("must be 0 (the default, %d) or more, got %d", DefaultTUNUDPSessionLimit, limit)
++	}
++	return nil
++}
++
++// SetTUNUDPSessionLimit changes how many UDP sessions all TUN inbounds together
++// keep open; 0 is DefaultTUNUDPSessionLimit, so that a config without the key
++// is limited. The sessions above a lower limit are closed, the others are left
++// alone.
++func SetTUNUDPSessionLimit(limit int) error {
++	if err := ValidateTUNUDPSessionLimit(limit); err != nil {
++		return err
++	}
++	if limit == 0 {
++		limit = DefaultTUNUDPSessionLimit
++	}
++	tunUDPSessions.setLimit(limit)
++	return nil
++}
++
++// TUNUDPSessionLimit returns the limit in force.
++func TUNUDPSessionLimit() int {
++	tunUDPSessions.mu.Lock()
++	defer tunUDPSessions.mu.Unlock()
++	return tunUDPSessions.limit
++}
++
++// udpSession is the limiter's handle on one UDP session.
++type udpSession struct {
++	limiter *udpSessionLimiter
++	key     string // of the NAT table
++	sender  C.PacketSender
++
++	// ctx ends with the session, or when the limit closes it: a pending sniff,
++	// lookup or dial is given up then.
++	ctx    context.Context
++	cancel context.CancelFunc
++
++	// active is when a datagram of the session last passed, either way, in
++	// nanoseconds since udpSessionClock.
++	active atomic.Int64
++
++	// ready is nil when the session got a slot at once; otherwise it is closed
++	// when it gets one.
++	ready chan struct{}
++
++	// guarded by limiter.mu
++	waiting *list.Element // in limiter.waiting, nil when not waiting
++	index   int           // in limiter.held, -1 without a slot
++	holds   int           // what still uses the slot: goroutines and a pending Close
++	closing time.Time     // when the session began to end, zero until then
++
++	mu      sync.Mutex
++	pc      C.PacketConn // the outbound, nil until it is dialed
++	process string       // the process of the session, when the rules found it
++	closed  bool         // closed by the limit
++}
++
++// newUDPSession returns the handle of a new session, or nil when the session
++// is not limited: only TUN sessions are. Every method works on nil.
++func newUDPSession(metadata *C.Metadata) *udpSession {
++	if metadata.Type != C.TUN {
++		return nil
++	}
++	return tunUDPSessions.newSession()
++}
++
++// context returns the context the session is set up with.
++func (s *udpSession) context() context.Context {
++	if s == nil {
++		return context.Background()
++	}
++	return s.ctx
++}
++
++// touch records a datagram of the session.
++func (s *udpSession) touch() {
++	if s != nil {
++		s.active.Store(int64(time.Since(udpSessionClock)))
++	}
++}
++
++// wrap notes the sender the NAT table keeps for the session and returns it.
++func (s *udpSession) wrap(sender C.PacketSender) C.PacketSender {
++	if s != nil {
++		s.sender = sender
++	}
++	return sender
++}
++
++// countSends returns the outbound the session's datagrams are sent to: one that
++// was sent counts as activity, one that was dropped or failed does not.
++func (s *udpSession) countSends(pc C.PacketConn) C.PacketConn {
++	if s == nil {
++		return pc
++	}
++	return &udpSessionPacketConn{PacketConn: pc, session: s}
++}
++
++// open asks for a slot for the session that has key in the NAT table. It does not block. It reports false when the session is refused; when
++// it reports true, the caller must call wait.
++func (s *udpSession) open(key string) bool {
++	if s == nil {
++		return true
++	}
++	s.key = key
++	return s.limiter.admit(s)
++}
++
++// wait blocks until the session has its slot. After an error there is nothing
++// to release; otherwise release must follow.
++func (s *udpSession) wait() error {
++	if s == nil || s.ready == nil {
++		return nil
++	}
++	timeout := time.NewTimer(C.DefaultUDPTimeout)
++	defer timeout.Stop()
++	retry := time.NewTicker(udpSessionCloseGrace)
++	defer retry.Stop()
++	for {
++		select {
++		case <-s.ready:
++			return nil
++		case <-retry.C:
++			s.limiter.retryEvict(s)
++		case <-timeout.C:
++			if s.limiter.abandon(s) {
++				return errUDPSessionNoSlot
++			}
++			return nil // it got its slot just now
++		}
++	}
++}
++
++// attach hands the session its dialed outbound, for a reader that calls retire
++// and release when it ends. It reports false when the limit closed the session
++// while it was dialed; the caller closes pc then.
++func (s *udpSession) attach(pc C.PacketConn, metadata *C.Metadata) bool {
++	if s == nil {
++		return true
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return false
++	}
++	s.pc = pc
++	s.process = metadata.Process
++	s.touch()
++	s.limiter.hold(s)
++	return true
++}
++
++// retire marks a session that ends by itself, so that the limit does not
++// choose it any more. It keeps its slot until it is released.
++func (s *udpSession) retire() {
++	if s != nil {
++		s.limiter.retire(s)
++	}
++}
++
++// release ends one use of the slot, the last one gives it back.
++func (s *udpSession) release() {
++	if s != nil {
++		s.limiter.release(s)
++	}
++}
++
++// close ends a session the limit chose, and releases it once the outbound's
++// Close returned.
++func (s *udpSession) close() {
++	defer s.release()
++	// The NAT table lets go of it first: the next datagram opens a new session
++	// however long this one takes to close.
++	natTable.DeleteSender(s.key, s.sender, nil)
++	s.sender.Close()
++	s.mu.Lock()
++	s.closed = true
++	pc := s.pc
++	s.mu.Unlock()
++	s.cancel()
++	if pc != nil {
++		_ = pc.Close()
++	}
++}
++
++func (s *udpSession) processName() string {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.process
++}
++
++// udpSessionPacketConn is the outbound a limited session sends to.
++type udpSessionPacketConn struct {
++	C.PacketConn
++	session *udpSession
++}
++
++func (c *udpSessionPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
++	n, err := c.PacketConn.WriteTo(b, addr)
++	if err == nil {
++		c.session.touch()
++	}
++	return n, err
++}
++
++func maxInt(a, b int) int {
++	if a > b {
++		return a
++	}
++	return b
++}
++
++type udpSessionLimiter struct {
++	mu    sync.Mutex
++	limit int
++	// held are the sessions with a slot: dialing, open and closing. It is never
++	// longer than limit, except after the limit was lowered, until the sessions
++	// above the new one are closed.
++	held []*udpSession
++	// waiting are the *udpSession without a slot yet, first come first served.
++	waiting list.List
++	// evicting reports whether evict runs.
++	evicting bool
++
++	// closed and refused count the sessions since the last log line.
++	closed  int
++	refused int
++	lastLog time.Time
++}
++
++func newUDPSessionLimiter(limit int) *udpSessionLimiter {
++	return &udpSessionLimiter{limit: limit}
++}
++
++func (l *udpSessionLimiter) newSession() *udpSession {
++	s := &udpSession{limiter: l, index: -1}
++	s.ctx, s.cancel = context.WithCancel(context.Background())
++	s.touch()
++	return s
++}
++
++// maxWaiting is how many sessions may wait for a slot. A waiting one holds no
++// outbound, only its queue of datagrams.
++func (l *udpSessionLimiter) maxWaiting() int { return maxInt(64, l.limit/4) }
++
++// maxClosing is how many slots may be closing before no more sessions are
++// closed to make room.
++func (l *udpSessionLimiter) maxClosing() int { return maxInt(2, l.limit/4) }
++
++// reserve is how many slots are freed at once, so that a burst does not look
++// for the least active session for every new one.
++func (l *udpSessionLimiter) reserve() int { return l.limit / 16 }
++
++// admit gives s a slot or queues it for one, and reports false when neither is
++// possible.
++func (l *udpSessionLimiter) admit(s *udpSession) bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.waiting.Len() == 0 && len(l.held) < l.limit {
++		l.takeLocked(s)
++		return true
++	}
++	if l.waiting.Len() >= l.maxWaiting() {
++		l.refused++
++		s.cancel()
++		return false
++	}
++	s.ready = make(chan struct{})
++	s.waiting = l.waiting.PushBack(s)
++	l.evictMoreLocked()
++	return true
++}
++
++func (l *udpSessionLimiter) takeLocked(s *udpSession) {
++	s.index = len(l.held)
++	s.holds = 1
++	l.held = append(l.held, s)
++}
++
++// grantLocked gives the free slots to the sessions that wait.
++func (l *udpSessionLimiter) grantLocked() {
++	for len(l.held) < l.limit {
++		first := l.waiting.Front()
++		if first == nil {
++			return
++		}
++		s := l.waiting.Remove(first).(*udpSession)
++		s.waiting = nil
++		s.touch() // the wait does not make it the next one to close
++		l.takeLocked(s)
++		close(s.ready)
++	}
++}
++
++// abandon stops waiting for a slot. It reports false when s got one meanwhile.
++func (l *udpSessionLimiter) abandon(s *udpSession) bool {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if s.waiting == nil {
++		return false
++	}
++	l.waiting.Remove(s.waiting)
++	s.waiting = nil
++	l.refused++
++	s.cancel()
++	return true
++}
++
++func (l *udpSessionLimiter) hold(s *udpSession) {
++	l.mu.Lock()
++	s.holds++
++	l.mu.Unlock()
++}
++
++func (l *udpSessionLimiter) retire(s *udpSession) {
++	l.mu.Lock()
++	if s.closing.IsZero() {
++		s.closing = time.Now()
++	}
++	l.mu.Unlock()
++}
++
++func (l *udpSessionLimiter) release(s *udpSession) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	s.holds--
++	if s.holds > 0 {
++		return
++	}
++	last := len(l.held) - 1
++	l.held[s.index] = l.held[last]
++	l.held[s.index].index = s.index
++	l.held[last] = nil
++	l.held = l.held[:last]
++	s.index = -1
++	s.cancel()
++	l.grantLocked()
++}
++
++// setLimit changes the limit and returns the previous one. Sessions above a
++// lower limit are closed, the least recently active first.
++func (l *udpSessionLimiter) setLimit(limit int) int {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	previous := l.limit
++	l.limit = limit
++	l.grantLocked()
++	l.evictMoreLocked()
++	return previous
++}
++
++// retryEvict closes further sessions when s still waits after the closed ones
++// should have made room. The first in line does it for all.
++func (l *udpSessionLimiter) retryEvict(s *udpSession) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if s.waiting != nil && s.waiting == l.waiting.Front() {
++		l.evictMoreLocked()
++	}
++}
++
++// evictMoreLocked starts evict when a session waits for a slot or the limit is
++// exceeded.
++func (l *udpSessionLimiter) evictMoreLocked() {
++	if !l.evicting && (l.waiting.Len() > 0 || len(l.held) > l.limit) {
++		l.evicting = true
++		go l.evict()
++	}
++}
++
++// excessLocked returns how many of the open sessions to close now.
++func (l *udpSessionLimiter) excessLocked(now time.Time) int {
++	open, closing, soon := 0, 0, 0
++	for _, s := range l.held {
++		if s.closing.IsZero() {
++			open++
++			continue
++		}
++		closing++
++		if now.Sub(s.closing) < udpSessionCloseGrace {
++			soon++
++		}
++	}
++	// the slots the waiting sessions lack, without those about to be free
++	n := len(l.held) + l.waiting.Len() - l.limit - soon
++	if n > 0 {
++		n = maxInt(n, l.reserve())
++	}
++	if room := l.maxClosing() - closing; n > room {
++		n = room
++	}
++	n = maxInt(n, open-l.limit)
++	if n > open {
++		n = open
++	}
++	return n
++}
++
++// evict closes the least recently active sessions until enough slots are free
++// or about to be. One evict runs at a time, and what takes long (the order of
++// the sessions, the closing, the log) is done without the lock.
++func (l *udpSessionLimiter) evict() {
++	type candidate struct {
++		session *udpSession
++		active  int64
++	}
++	var candidates []candidate
++	for {
++		l.mu.Lock()
++		if l.excessLocked(time.Now()) <= 0 {
++			l.evicting = false
++			report := l.reportLocked()
++			l.mu.Unlock()
++			if report != nil {
++				report()
++			}
++			return
++		}
++		candidates = slices.Grow(candidates[:0], len(l.held))
++		for _, s := range l.held {
++			if s.closing.IsZero() {
++				candidates = append(candidates, candidate{session: s, active: s.active.Load()})
++			}
++		}
++		l.mu.Unlock()
++
++		slices.SortFunc(candidates, func(a, b candidate) int {
++			switch {
++			case a.active < b.active:
++				return -1
++			case a.active > b.active:
++				return 1
++			}
++			return 0
++		})
++
++		var victims []*udpSession
++		l.mu.Lock()
++		now := time.Now()
++		n := l.excessLocked(now)
++		// The second round takes those that were active since the list was made
++		// as well, should the others not be enough.
++		for _, idleOnly := range []bool{true, false} {
++			for _, c := range candidates {
++				if len(victims) >= n {
++					break
++				}
++				s := c.session
++				if s.index < 0 || !s.closing.IsZero() || idleOnly && s.active.Load() != c.active {
++					continue
++				}
++				s.closing = now
++				s.holds++
++				victims = append(victims, s)
++			}
++		}
++		l.closed += len(victims)
++		l.mu.Unlock()
++		for _, s := range victims {
++			go s.close() // each on its own: one that hangs does not hold up the others
++		}
++	}
++}
++
++// reportLocked returns a function that logs the closed and refused sessions, or
++// nil when there is nothing to log: it does so once per udpSessionLogInterval,
++// with the process that has the most open sessions when the rules found the
++// processes.
++func (l *udpSessionLimiter) reportLocked() func() {
++	if l.closed == 0 && l.refused == 0 {
++		return nil
++	}
++	now := time.Now()
++	if !l.lastLog.IsZero() && now.Sub(l.lastLog) < udpSessionLogInterval {
++		return nil
++	}
++	limit, closed, refused, sessions := l.limit, l.closed, l.refused, slices.Clone(l.held)
++	l.closed, l.refused, l.lastLog = 0, 0, now
++	return func() {
++		busiest := ""
++		counts := make(map[string]int)
++		for _, s := range sessions {
++			if name := s.processName(); name != "" {
++				counts[name]++
++				if counts[name] > counts[busiest] {
++					busiest = name
++				}
++			}
++		}
++		var more string
++		if refused > 0 {
++			more = fmt.Sprintf(", %d new ones found no free slot", refused)
++		}
++		if busiest != "" {
++			more += fmt.Sprintf("; %d of the open ones are from %s", counts[busiest], busiest)
++		}
++		log.Warnln("[UDP] TUN reached its limit of %d UDP sessions and closed %d of the least recently active%s", limit, closed, more)
++	}
++}
++
++// count returns how many sessions have a slot.
++func (l *udpSessionLimiter) count() int {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return len(l.held)
++}
+diff --git a/tunnel/udp_session_limit_e2e_test.go b/tunnel/udp_session_limit_e2e_test.go
+new file mode 100644
+index 00000000..0a44c05c
+--- /dev/null
++++ b/tunnel/udp_session_limit_e2e_test.go
+@@ -0,0 +1,128 @@
++//go:build go1.22
++
++package tunnel_test
++
++import (
++	"net"
++	"net/netip"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/rules"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func setupDirectTunnel(t *testing.T) {
++	t.Helper()
++	proxies := map[string]C.Proxy{
++		"DIRECT": adapter.NewProxy(outbound.NewDirect()),
++	}
++	match, err := rules.ParseRule("MATCH", "", "DIRECT", nil, nil)
++	require.NoError(t, err)
++	tunnel.UpdateProxies(proxies, nil)
++	tunnel.UpdateRules([]C.Rule{match}, nil, nil)
++	tunnel.OnRunning()
++	t.Cleanup(func() {
++		tunnel.OnSuspend()
++		tunnel.UpdateRules(nil, nil, nil)
++		closeUDPSessions()
++		waitTUNUDPSessions(t, 0)
++	})
++	closeUDPSessions()
++	waitTUNUDPSessions(t, 0)
++}
++
++func waitTUNUDPSessions(t *testing.T, n int) {
++	t.Helper()
++	require.Eventually(t, func() bool { return tunnel.TUNUDPSessionCount() == n }, 5*time.Second, 10*time.Millisecond,
++		"%d TUN UDP sessions counted, want %d", tunnel.TUNUDPSessionCount(), n)
++}
++
++// udpSessionSources returns the source ports of the open UDP sessions of an
++// inbound type.
++func udpSessionSources(typ C.Type) []uint16 {
++	var ports []uint16
++	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
++		if md := c.Info().Metadata; md != nil && md.NetWork == C.UDP && md.Type == typ {
++			ports = append(ports, md.SrcPort)
++		}
++		return true
++	})
++	slices.Sort(ports)
++	return ports
++}
++
++// sendAndRead sends data through TUN from src to node and returns the address
++// it arrived from: the session's outbound socket.
++func sendAndRead(t *testing.T, src netip.AddrPort, node *e2eNode, data []byte) *net.UDPAddr {
++	t.Helper()
++	send(src, node, data)
++	buf := make([]byte, 2048)
++	require.NoError(t, node.conn.SetReadDeadline(time.Now().Add(5*time.Second)))
++	n, from, err := node.conn.ReadFromUDP(buf)
++	require.NoError(t, err)
++	require.Equal(t, string(data), string(buf[:n]))
++	return from
++}
++
++// Each local socket that sends through TUN is a session with an outbound
++// socket of its own. Past the limit the sessions whose last datagram, either
++// way, is the oldest are closed, and the others keep their socket.
++func TestTUNUDPSessionLimit(t *testing.T) {
++	setupDirectTunnel(t)
++	t.Cleanup(tunnel.OverrideTUNUDPSessionLimit(3))
++
++	node := newE2ENode(t)
++	src := func(port uint16) netip.AddrPort {
++		return netip.AddrPortFrom(netip.MustParseAddr("192.168.1.30"), port)
++	}
++	sources := func(want ...uint16) func() bool {
++		return func() bool { return slices.Equal(udpSessionSources(C.TUN), want) }
++	}
++
++	sendAndRead(t, src(41001), node, []byte("a"))
++	bOutbound := sendAndRead(t, src(41002), node, []byte("b"))
++	sendAndRead(t, src(41003), node, []byte("c"))
++	assert.Equal(t, 3, tunnel.TUNUDPSessionCount(), "up to the limit nothing is closed")
++	sendAndRead(t, src(41004), node, []byte("d"))
++	assert.Equal(t, 3, tunnel.TUNUDPSessionCount())
++	require.Eventually(t, sources(41002, 41003, 41004), 5*time.Second, 10*time.Millisecond,
++		"the oldest session is closed: %v", udpSessionSources(C.TUN))
++
++	// a datagram from the remote side counts as activity too: b outlives c
++	_, err := node.conn.WriteToUDP([]byte("reply to b"), bOutbound)
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond)
++	sendAndRead(t, src(41005), node, []byte("e"))
++	require.Eventually(t, sources(41002, 41004, 41005), 5*time.Second, 10*time.Millisecond,
++		"the idle session is closed: %v", udpSessionSources(C.TUN))
++
++	// the next datagram of a closed session opens it again, on a new socket
++	sendAndRead(t, src(41003), node, []byte("c again"))
++	require.Eventually(t, sources(41002, 41003, 41005), 5*time.Second, 10*time.Millisecond,
++		"%v", udpSessionSources(C.TUN))
++	assert.Equal(t, 3, tunnel.TUNUDPSessionCount())
++}
++
++// Only TUN is limited: the sessions of a proxy inbound are the clients' own,
++// on a server they belong to many users.
++func TestUDPSessionLimitLeavesOtherInbounds(t *testing.T) {
++	setupDirectTunnel(t)
++	t.Cleanup(tunnel.OverrideTUNUDPSessionLimit(1))
++
++	node := newE2ENode(t)
++	for port := uint16(42001); port <= 42003; port++ {
++		sendAs(netip.AddrPortFrom(netip.MustParseAddr("192.168.1.31"), port), "socks-in", "", node, []byte("x"))
++	}
++	assert.Len(t, node.received(), 3)
++	assert.Equal(t, []uint16{42001, 42002, 42003}, udpSessionSources(C.SOCKS5))
++	assert.Zero(t, tunnel.TUNUDPSessionCount())
++}
+diff --git a/tunnel/udp_session_limit_test.go b/tunnel/udp_session_limit_test.go
+new file mode 100644
+index 00000000..679051b4
+--- /dev/null
++++ b/tunnel/udp_session_limit_test.go
+@@ -0,0 +1,351 @@
++//go:build go1.22
++
++package tunnel
++
++import (
++	"context"
++	"math/rand/v2"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// closeCountingPacketConn is an outbound of which the limiter only closes. Its
++// Close waits for block, when there is one.
++type closeCountingPacketConn struct {
++	C.PacketConn
++	session *udpSession
++	block   chan struct{}
++	closed  atomic.Int32
++}
++
++func (c *closeCountingPacketConn) Close() error {
++	if c.closed.Add(1) == 1 {
++		// what the reader does when the outbound is closed under it
++		c.session.retire()
++		defer c.session.release()
++	}
++	if c.block != nil {
++		<-c.block
++	}
++	return nil
++}
++
++func openSession(l *udpSessionLimiter) (*udpSession, bool) {
++	s := l.newSession()
++	s.wrap(newPacketSender())
++	return s, s.open("")
++}
++
++// limitedSession returns a session of l, dialed, whose last datagram passed at
++// active.
++func limitedSession(t *testing.T, l *udpSessionLimiter, active int64) (*udpSession, *closeCountingPacketConn) {
++	t.Helper()
++	return limitedSessionBlocking(t, l, active, nil)
++}
++
++func limitedSessionBlocking(t *testing.T, l *udpSessionLimiter, active int64, block chan struct{}) (*udpSession, *closeCountingPacketConn) {
++	t.Helper()
++	s, ok := openSession(l)
++	require.True(t, ok)
++	require.NoError(t, s.wait())
++	pc := &closeCountingPacketConn{session: s, block: block}
++	require.True(t, s.attach(pc, &C.Metadata{}))
++	s.release() // the dialing goroutine; the reader keeps the slot
++	s.active.Store(active)
++	return s, pc
++}
++
++// checkLimiter verifies the bookkeeping of l.
++func checkLimiter(t *testing.T, l *udpSessionLimiter) {
++	t.Helper()
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	for i, s := range l.held {
++		require.Equal(t, i, s.index)
++		require.Positive(t, s.holds)
++		require.Nil(t, s.waiting)
++	}
++	require.LessOrEqual(t, l.waiting.Len(), l.maxWaiting())
++}
++
++func TestUDPSessionLimiterClosesLeastRecentlyActive(t *testing.T) {
++	l := newUDPSessionLimiter(4)
++	_, pc1 := limitedSession(t, l, 40) // the most recently active
++	_, pc2 := limitedSession(t, l, 10)
++	s3, pc3 := limitedSession(t, l, 20)
++	_, pc4 := limitedSession(t, l, 30)
++	require.Equal(t, 4, l.count(), "up to the limit nothing is closed")
++
++	_, pc5 := limitedSession(t, l, 50)
++	assert.Equal(t, 4, l.count())
++	require.Eventually(t, func() bool { return pc2.closed.Load() == 1 }, time.Second, 5*time.Millisecond,
++		"the session whose last datagram is the oldest is closed")
++	for _, pc := range []*closeCountingPacketConn{pc1, pc3, pc4, pc5} {
++		assert.Zero(t, pc.closed.Load())
++	}
++
++	// an older session that becomes active again outlives a newer idle one:
++	// touch stamps the time since udpSessionClock, later than any stamp above
++	s3.touch()
++	_, pc6 := limitedSession(t, l, int64(time.Since(udpSessionClock))+1)
++	require.Eventually(t, func() bool { return pc4.closed.Load() == 1 }, time.Second, 5*time.Millisecond)
++	for _, pc := range []*closeCountingPacketConn{pc1, pc3, pc5, pc6} {
++		assert.Zero(t, pc.closed.Load())
++	}
++}
++
++func TestUDPSessionLimiterClosesInBatches(t *testing.T) {
++	l := newUDPSessionLimiter(32)
++	conns := make([]*closeCountingPacketConn, 0, 33)
++	for i := range 33 {
++		_, pc := limitedSession(t, l, int64(i))
++		conns = append(conns, pc)
++	}
++	// a sixteenth of the limit is freed at once: two sessions close for the
++	// one that needs a slot, and the next one finds the other slot free
++	require.Eventually(t, func() bool { return l.count() == 31 }, time.Second, 5*time.Millisecond)
++	assert.EqualValues(t, 1, conns[0].closed.Load())
++	assert.EqualValues(t, 1, conns[1].closed.Load())
++	limitedSession(t, l, 33)
++	assert.Equal(t, 32, l.count())
++	for _, pc := range conns[2:] {
++		assert.Zero(t, pc.closed.Load())
++	}
++}
++
++func TestUDPSessionClosedWhileDialed(t *testing.T) {
++	l := newUDPSessionLimiter(1)
++	s, ok := openSession(l)
++	require.True(t, ok)
++	require.NoError(t, s.wait())
++	next, ok := openSession(l) // closes s before its outbound was dialed
++	require.True(t, ok)
++	select {
++	case <-s.context().Done():
++	case <-time.After(time.Second):
++		t.Fatal("the dial was not canceled")
++	}
++	pc := &closeCountingPacketConn{session: s}
++	assert.False(t, s.attach(pc, &C.Metadata{}), "the dialed outbound is refused")
++	select {
++	case <-next.ready:
++		t.Fatal("the slot was given away while the dial still used it")
++	case <-time.After(50 * time.Millisecond):
++	}
++	s.release()
++	require.NoError(t, next.wait())
++	assert.Equal(t, 1, l.count())
++	next.release()
++	assert.Zero(t, l.count())
++}
++
++func TestUDPSessionReleased(t *testing.T) {
++	l := newUDPSessionLimiter(4)
++	s, pc := limitedSession(t, l, 1)
++	s.retire()
++	s.release()
++	assert.Zero(t, l.count())
++	assert.Error(t, s.context().Err())
++	assert.Zero(t, pc.closed.Load(), "an ended session is not closed again")
++}
++
++func TestUDPSessionOnlyForTUN(t *testing.T) {
++	for _, typ := range []C.Type{C.SOCKS5, C.TUNNEL, C.TPROXY, C.VLESS, C.HYSTERIA2} {
++		assert.Nil(t, newUDPSession(&C.Metadata{Type: typ}), typ.String())
++	}
++	s := newUDPSession(&C.Metadata{Type: C.TUN})
++	require.NotNil(t, s)
++	assert.Same(t, tunUDPSessions, s.limiter)
++
++	// a session that is not limited works through a nil handle
++	var none *udpSession
++	sender := newPacketSender()
++	pc := &closeCountingPacketConn{}
++	assert.Same(t, sender, none.wrap(sender))
++	assert.Same(t, pc, none.countSends(pc))
++	none.touch()
++	assert.True(t, none.open(""))
++	assert.NoError(t, none.wait())
++	assert.NoError(t, none.context().Err())
++	assert.True(t, none.attach(pc, &C.Metadata{}))
++	none.retire()
++	none.release()
++}
++
++// A Close that hangs keeps its slot, so the bound holds, and does not keep the
++// others from being closed.
++func TestUDPSessionHungCloseHoldsOnlyItsSlot(t *testing.T) {
++	const limit = 8
++	l := newUDPSessionLimiter(limit)
++	block := make(chan struct{})
++	_, hung := limitedSessionBlocking(t, l, 0, block)
++	for i := range limit - 1 {
++		limitedSession(t, l, int64(i)+1)
++	}
++	for range 20 {
++		s, _ := limitedSession(t, l, 0) // waits past the hung one the first time
++		s.touch()
++		require.LessOrEqual(t, l.count(), limit)
++	}
++	assert.EqualValues(t, 1, hung.closed.Load())
++	checkLimiter(t, l)
++	close(block)
++	require.Eventually(t, func() bool { return l.count() < limit }, time.Second, time.Millisecond)
++}
++
++// When every Close hangs the limit does not sacrifice all sessions to it: a
++// quarter of the slots is the most, the others stay, and new sessions are
++// refused, first after a wait and then, with the queue full, at once.
++func TestUDPSessionAllClosesHang(t *testing.T) {
++	const limit = 16
++	l := newUDPSessionLimiter(limit)
++	block := make(chan struct{})
++	conns := make([]*closeCountingPacketConn, limit)
++	for i := range conns {
++		_, conns[i] = limitedSessionBlocking(t, l, int64(i), block)
++	}
++	var waiting []*udpSession
++	for range l.maxWaiting() {
++		s, ok := openSession(l)
++		require.True(t, ok)
++		waiting = append(waiting, s)
++	}
++	refused, ok := openSession(l)
++	assert.False(t, ok, "the queue is full")
++	assert.Error(t, refused.context().Err())
++
++	errs := make(chan error, len(waiting))
++	for _, s := range waiting {
++		go func() { errs <- s.wait() }()
++	}
++	for range waiting {
++		assert.ErrorIs(t, <-errs, errUDPSessionNoSlot)
++	}
++	assert.Equal(t, limit, l.count())
++	for i, pc := range conns {
++		want := int32(0)
++		if i < l.maxClosing() {
++			want = 1
++		}
++		assert.Equal(t, want, pc.closed.Load(), "session %d", i)
++	}
++	checkLimiter(t, l)
++
++	// it recovers once the closes return
++	close(block)
++	require.Eventually(t, func() bool { return l.count() == limit-l.maxClosing() }, time.Second, time.Millisecond)
++	s, ok := openSession(l)
++	require.True(t, ok)
++	require.NoError(t, s.wait())
++}
++
++func TestUDPSessionLimitChanged(t *testing.T) {
++	l := newUDPSessionLimiter(20)
++	conns := make([]*closeCountingPacketConn, 20)
++	for i := range conns {
++		_, conns[i] = limitedSession(t, l, int64(i))
++	}
++	assert.Equal(t, 20, l.setLimit(5))
++	require.Eventually(t, func() bool { return l.count() == 5 }, time.Second, time.Millisecond, "a lower limit closes the sessions above it")
++	for i, pc := range conns {
++		want := int32(1)
++		if i >= 15 {
++			want = 0
++		}
++		assert.Equal(t, want, pc.closed.Load(), "session %d", i)
++	}
++
++	// a higher limit lets the waiting sessions in
++	block := make(chan struct{})
++	defer close(block)
++	l = newUDPSessionLimiter(1)
++	limitedSessionBlocking(t, l, 0, block)
++	s, ok := openSession(l)
++	require.True(t, ok)
++	l.setLimit(2)
++	require.NoError(t, s.wait())
++	assert.Equal(t, 2, l.count())
++	checkLimiter(t, l)
++}
++
++// Sessions open, exchange datagrams, end by themselves and are closed by the
++// limit at the same time as it changes: the bound holds for the outbounds, and
++// every slot comes back.
++func TestUDPSessionLimiterConcurrent(t *testing.T) {
++	const limit = 32
++	l := newUDPSessionLimiter(limit)
++	var open, peak atomic.Int64
++	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
++	defer stop()
++	var wg sync.WaitGroup
++	for range 200 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for ctx.Err() == nil {
++				s, ok := openSession(l)
++				if !ok {
++					time.Sleep(time.Millisecond)
++					continue
++				}
++				if s.wait() != nil {
++					continue
++				}
++				n := open.Add(1)
++				for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
++				}
++				pc := &timedPacketConn{done: make(chan struct{})}
++				attached := s.attach(pc, &C.Metadata{})
++				if attached {
++					conn := s.countSends(pc)
++					for range rand.IntN(10) {
++						_, _ = conn.WriteTo(nil, nil)
++						select {
++						case <-pc.done:
++						case <-time.After(time.Duration(rand.IntN(300)) * time.Microsecond):
++						}
++					}
++					s.retire()
++				}
++				_ = pc.Close()
++				open.Add(-1)
++				if attached {
++					s.release()
++				}
++				s.release()
++			}
++		}()
++	}
++	for ctx.Err() == nil {
++		l.setLimit(limit - rand.IntN(limit/2))
++		time.Sleep(5 * time.Millisecond)
++	}
++	wg.Wait()
++	require.Eventually(t, func() bool { return l.count() == 0 }, 5*time.Second, time.Millisecond)
++	assert.LessOrEqual(t, peak.Load(), int64(limit))
++	assert.Zero(t, l.waiting.Len())
++}
++
++type timedPacketConn struct {
++	C.PacketConn
++	once sync.Once
++	done chan struct{}
++}
++
++func (c *timedPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), nil }
++
++func (c *timedPacketConn) Close() error {
++	c.once.Do(func() {
++		time.Sleep(time.Duration(rand.IntN(500)) * time.Microsecond)
++		close(c.done)
++	})
++	return nil
++}

@@ -34,7 +34,7 @@ func presetNames(cs []desync.Candidate) []string {
 
 func presetID(t *testing.T, name string) string {
 	t.Helper()
-	for _, p := range desync.TCPPresets() {
+	for _, p := range presets.TCP() {
 		if p.Name == name {
 			return p.ID()
 		}
@@ -62,7 +62,7 @@ func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 		{"linux", desynctest.Linux(), nil},
 		{"darwin", desynctest.Darwin(), append([]string{"split-1s-wait-sent"}, fakeTCP...)},
 	} {
-		usable, _ := presets.Filter(desync.TCPPresets(), tc.caps)
+		usable, _ := presets.Filter(presets.TCP(), tc.caps)
 		var want []string
 		for _, p := range presets.Ranked(usable) {
 			if p.Name != presets.BaselineName {
@@ -93,7 +93,7 @@ func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 			t.Fatalf("%s youtube = %v", tc.os, youtube)
 		}
 		if len(want)+len(tc.missing) != 24 {
-			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 22 transformations and the app 2", tc.os, len(want), len(tc.missing))
+			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 24 transformations", tc.os, len(want), len(tc.missing))
 		}
 		for _, name := range tc.missing {
 			for _, have := range want {
@@ -340,16 +340,30 @@ func TestEveryLibraryOptionIsHandled(t *testing.T) {
 	}
 }
 
-// The app's own strategies have IDs of their own (a winner is cached by ID),
-// survive the cache, and cut a blocked name wherever it ends. Every cut the
-// catalog makes leaves the end of "www.youtube.com" in one piece.
-func TestOwnStrategies(t *testing.T) {
+// The dense record splits were the app's own before desync v0.3.1 took them into
+// its catalog: each is there once, under the ID a winner may be cached with, and
+// cuts a blocked name wherever it ends.
+func TestDenseStrategies(t *testing.T) {
 	seen := map[string]string{}
-	for _, p := range desync.TCPPresets() {
+	for _, p := range presets.TCP() {
 		if other, dup := seen[p.ID()]; dup {
 			t.Errorf("%s and %s share an ID", p.Name, other)
 		}
 		seen[p.ID()] = p.Name
+	}
+	for name, id := range map[string]string{"tlsrec-dense": "s9b0f45579d", "tlsrec-dense-disorder-1": "s6519de7964"} {
+		if got := presetID(t, name); got != id {
+			t.Errorf("%s has ID %s, winners are cached as %s", name, got, id)
+		}
+		cache := []desync.CacheEntry{{Network: "n", YouTube: id, Discord: id, Custom: map[string]string{"example.com": id}, Updated: time.Now().Unix()}}
+		for _, service := range []string{"youtube", "discord"} {
+			if got := desync.CachedSelection(cache, "n", service); got != id {
+				t.Errorf("%s: cached winner %s came back as %q", service, id, got)
+			}
+			if first := desync.Ordered(service, desynctest.Windows(), id)[0]; first.ID != id {
+				t.Errorf("%s: %s is tried before the cached %s", service, first.Preset, name)
+			}
+		}
 	}
 	id := presetID(t, "tlsrec-dense-disorder-1")
 	cache := []desync.CacheEntry{{Network: "n", YouTube: id, Updated: time.Now().Unix()}}

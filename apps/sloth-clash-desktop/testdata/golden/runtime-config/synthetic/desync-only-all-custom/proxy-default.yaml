@@ -318,12 +318,6 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
-      name: SLOTH-DESYNC-DISCORD-s9b0f45579d
-      reject-quic: true
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
-      dns-fallback: true
       name: SLOTH-DESYNC-DISCORD-se00f908f95
       reject-quic: true
       split: "1"
@@ -401,14 +395,6 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
-      disorder: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-DISCORD-s6519de7964
-      reject-quic: true
-      split: "1"
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
       dns-fallback: true
       fake:
         prefix: -1
@@ -448,6 +434,20 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-DISCORD-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
       name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s30879a4293
       reject-quic: true
       tlsrec: 1+s
@@ -480,12 +480,6 @@ proxies:
               min-piece: 2
               to: 8+s
       reject-quic: true
-      type: desync
-    - _sloth-desync-managed: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9b0f45579d
-      reject-quic: true
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
@@ -566,14 +560,6 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
-      disorder: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6519de7964
-      reject-quic: true
-      split: "1"
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
       dns-fallback: true
       fake:
         prefix: -1
@@ -629,6 +615,20 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
       name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s30879a4293
       reject-quic: true
       tlsrec: 1+s
@@ -661,12 +661,6 @@ proxies:
               min-piece: 2
               to: 8+s
       reject-quic: true
-      type: desync
-    - _sloth-desync-managed: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9b0f45579d
-      reject-quic: true
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
@@ -747,14 +741,6 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
-      disorder: true
-      dns-fallback: true
-      name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6519de7964
-      reject-quic: true
-      split: "1"
-      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
-      type: desync
-    - _sloth-desync-managed: true
       dns-fallback: true
       fake:
         prefix: -1
@@ -807,6 +793,20 @@ proxies:
       name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s63fc503aca
       reject-quic: true
       split: "1"
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
 proxy-groups:
     - _sloth-desync-managed: true
@@ -863,7 +863,6 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s1855283037
         - SLOTH-DESYNC-DISCORD-sf0976f29b4
         - SLOTH-DESYNC-DISCORD-s554e5bf206
-        - SLOTH-DESYNC-DISCORD-s9b0f45579d
         - SLOTH-DESYNC-DISCORD-se00f908f95
         - SLOTH-DESYNC-DISCORD-saac5e9ce30
         - SLOTH-DESYNC-DISCORD-se37a819919
@@ -875,11 +874,12 @@ proxy-groups:
         - SLOTH-DESYNC-DISCORD-s13ab09bb4d
         - SLOTH-DESYNC-DISCORD-scacee1fcd5
         - SLOTH-DESYNC-DISCORD-s4797c0aa21
-        - SLOTH-DESYNC-DISCORD-s6519de7964
         - SLOTH-DESYNC-DISCORD-sbdf889895a
         - SLOTH-DESYNC-DISCORD-s6aafd402a0
         - SLOTH-DESYNC-DISCORD-s6fae1e8a40
         - SLOTH-DESYNC-DISCORD-s63fc503aca
+        - SLOTH-DESYNC-DISCORD-s9b0f45579d
+        - SLOTH-DESYNC-DISCORD-s6519de7964
         - PASS
       type: select
     - _sloth-desync-managed: true
@@ -892,7 +892,6 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s1855283037
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-sf0976f29b4
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s554e5bf206
-        - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-se00f908f95
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-saac5e9ce30
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-se37a819919
@@ -904,13 +903,14 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s13ab09bb4d
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-scacee1fcd5
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s4797c0aa21
-        - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6519de7964
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9e8b15049f
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s62607cf66f
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-sbdf889895a
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6aafd402a0
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6fae1e8a40
         - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s63fc503aca
+        - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s9b0f45579d
+        - SLOTH-DESYNC-CUSTOM-0a1b2c3d-s6519de7964
         - DIRECT
         - PASS
       type: select
@@ -924,7 +924,6 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s1855283037
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-sf0976f29b4
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s554e5bf206
-        - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-se00f908f95
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-saac5e9ce30
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-se37a819919
@@ -936,13 +935,14 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s13ab09bb4d
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-scacee1fcd5
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s4797c0aa21
-        - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6519de7964
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9e8b15049f
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s62607cf66f
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-sbdf889895a
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6aafd402a0
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6fae1e8a40
         - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s63fc503aca
+        - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s9b0f45579d
+        - SLOTH-DESYNC-CUSTOM-5a6b7c8d-s6519de7964
         - DIRECT
         - PASS
       type: select

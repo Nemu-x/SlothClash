@@ -1,0 +1,1246 @@
+SlothClash core patch 0057: desync connects once more when the fake reached the server.
+
+With a fixed fake.ttl the decoy may reach a server a few hops away, which then
+gets it in place of the ClientHello. desync v0.3.1 notices this on Linux and
+Android and sends the next connections to that network without a decoy, but the
+first ones fail. The desync outbound now replaces such a connection itself:
+
+- only on ErrFakeReachedServer, never after a timeout, a reset, a TLS or a
+  certificate error;
+- once per connection, on a new socket with the options of the first, to the
+  same address, within the ordinary dial timeout and the write deadline;
+- data after the ClientHello, 0-RTT included, leaves for the first time on the
+  second connection; a connection the application has read from is not replaced.
+
+Windows cannot tell that a fake arrived, so nothing changes there.
+
+Ported from getmikan/Citrus#252 (c8933861, Nemu-x), adapted to the loopback
+detector of mihomo and to Go 1.20.
+
+Tests: adapter/outbound (with a fake transformer everywhere, and on the wire on
+Linux: 90 connections to a close server, early data sent once, no second
+connection after a certificate error).
+
+diff --git a/adapter/outbound/desync.go b/adapter/outbound/desync.go
+index c5766972..63e48d71 100644
+--- a/adapter/outbound/desync.go
++++ b/adapter/outbound/desync.go
+@@ -231,6 +231,19 @@ func (d *Desync) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn,
+ 	dc := &desyncConn{Conn: desync.WrapConn(c, tcpOpts), socket: c}
+ 	if tcpOpts.Fake != nil {
+ 		dc.lastFakeTTL, dc.autoTTL = &d.lastFakeTTL, autoTTL
++		dc.redial = &desyncRedial{
++			name:    d.Name(),
++			changed: make(chan struct{}),
++			track:   d.loopBack.Track,
++			// The address of the first connection, so no name is resolved again.
++			dial: func(ctx context.Context, address string) (net.Conn, net.Conn, error) {
++				c, err := dialer.DialContext(ctx, "tcp", address, append(d.DialOptions(), extra...)...)
++				if err != nil {
++					return nil, nil, err
++				}
++				return desync.WrapConn(c, tcpOpts), c, nil
++			},
++		}
+ 	}
+ 	return d.loopBack.NewConn(newDesyncConn(dc, d)), nil
+ }
+@@ -713,7 +726,8 @@ func newDesync(option DesyncOption, caps desync.Capabilities) (*Desync, error) {
+ // not just the ClientHello: the native fake may still own the socket after
+ // the hello was accepted, and an extra copy of the upload is cheap next to a
+ // bypass. Reads are untouched by desync, so the reader is replaceable and the
+-// relay reads the socket directly (splice of the download on Linux).
++// relay reads the socket directly (splice of the download on Linux), with a fake
++// once the ClientHello was sent (see desyncRedial).
+ type desyncConn struct {
+ 	net.Conn          // *desync.Conn
+ 	socket   net.Conn // the dialed socket, for reading only
+@@ -724,6 +738,10 @@ type desyncConn struct {
+ 	autoTTL     bool
+ 	reported    atomic.Bool
+ 	written     atomic.Bool
++
++	// With a fake: replaces Conn and socket once, see desyncRedial. Use
++	// current() to read them.
++	redial *desyncRedial
+ }
+ 
+ func newDesyncConn(dc *desyncConn, a C.ProxyAdapter) C.Conn {
+@@ -752,12 +770,19 @@ func DesyncBusy(conn net.Conn, err error) error {
+ // FakeQueued reports whether the fake waits for its turn, or did so until the
+ // connection ended.
+ func (c *desyncConn) FakeQueued() bool {
+-	tc, ok := c.Conn.(interface{ FakeQueued() bool })
++	conn, _ := c.current()
++	tc, ok := conn.(interface{ FakeQueued() bool })
+ 	return ok && tc.FakeQueued()
+ }
+ 
+ func (c *desyncConn) Write(p []byte) (int, error) {
+-	n, err := c.Conn.Write(p)
++	var n int
++	var err error
++	if c.redial != nil && len(p) > 0 && !c.redial.settled.Load() {
++		n, err = c.writeRedial(p)
++	} else {
++		n, err = c.Conn.Write(p)
++	}
+ 	if c.lastFakeTTL != nil && len(p) > 0 && !c.reported.Load() {
+ 		c.reportFake(p)
+ 	}
+@@ -769,7 +794,8 @@ func (c *desyncConn) Write(p []byte) (int, error) {
+ // the hop limit recording that auto-ttl enabled is turned off then, as the
+ // transformer does once it read the value.
+ func (c *desyncConn) reportFake(p []byte) {
+-	if tc, ok := c.Conn.(*desync.Conn); ok {
++	conn, socket := c.current()
++	if tc, ok := conn.(*desync.Conn); ok {
+ 		if ttl, auto := tc.FakeTTL(); ttl != 0 {
+ 			v := int32(ttl)
+ 			if auto {
+@@ -783,22 +809,30 @@ func (c *desyncConn) reportFake(p []byte) {
+ 	if !c.written.Swap(true) && p[0] != 0x16 {
+ 		c.reported.Store(true)
+ 		if c.autoTTL {
+-			desyncStopHopRecording(c.socket)
++			desyncStopHopRecording(socket)
+ 		}
+ 	}
+ }
+ 
+ // UpstreamReader implements network.WithUpstreamReader
+-func (c *desyncConn) UpstreamReader() any { return c.socket }
++func (c *desyncConn) UpstreamReader() any {
++	_, socket := c.current()
++	return socket
++}
+ 
+-// ReaderReplaceable implements network.ReaderWithUpstream
+-func (c *desyncConn) ReaderReplaceable() bool { return true }
++func (c *desyncConn) Read(p []byte) (int, error) {
++	if c.redial == nil || c.redial.settled.Load() {
++		return c.Conn.Read(p)
++	}
++	return c.readRedial(p)
++}
+ 
+ // CloseWrite half-closes the socket. A ClientHello still being assembled at
+ // that point is incomplete and is dropped, as it would be on Close.
+ func (c *desyncConn) CloseWrite() error {
+-	if cw, ok := c.socket.(interface{ CloseWrite() error }); ok {
++	_, socket := c.current()
++	if cw, ok := socket.(interface{ CloseWrite() error }); ok {
+ 		return cw.CloseWrite()
+ 	}
+-	return c.Conn.Close()
++	return c.Close()
+ }
+diff --git a/adapter/outbound/desync_redial.go b/adapter/outbound/desync_redial.go
+new file mode 100644
+index 00000000..2eddce37
+--- /dev/null
++++ b/adapter/outbound/desync_redial.go
+@@ -0,0 +1,358 @@
++package outbound
++
++// SlothClash core patch 0057, ported from getmikan/Citrus#252 (c8933861).
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"os"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/log"
++
++	"github.com/Nemu-x/desync"
++)
++
++// desyncRedial replaces the connection of a desyncConn once, when the fake
++// turned out to reach the server (desync.ErrFakeReachedServer): the server got
++// the decoy in place of the ClientHello, so this connection is lost, and the
++// library sends the next ones to that network without a decoy. The first
++// connections to a close server would all fail otherwise.
++//
++// What the application wrote is sent again, which is safe only because none of
++// it but the ClientHello can have left on the first connection. One write may
++// hold the hello and data after it, TLS 1.3 early data (0-RTT) above all, which
++// a server must not get twice. The library writes that data after the verdict
++// on the fake, and reports ErrFakeReachedServer before it, so the data has not
++// left when the error is seen; TestDesyncLinuxEarlyDataOnce checks this on the
++// wire. That nothing was read yet would prove nothing here.
++//
++// The redial is over, one way or the other, as soon as the hello was sent,
++// bytes were read by the application, or the first write was no TLS handshake;
++// the connection never changes after that.
++//
++// Until then a read is not handed to the application while the hello is being
++// written, since it may be the server's answer to the decoy, and the relay may
++// not read the socket directly.
++type desyncRedial struct {
++	// dial connects to address, the one of the lost connection, with a new
++	// socket and the options of the first dial.
++	dial func(ctx context.Context, address string) (transformed, socket net.Conn, err error)
++	// track registers the new socket with the loop detection.
++	track func(net.Conn) (release func())
++	name  string
++
++	writeMu sync.Mutex  // one writer until the hello is sent
++	settled atomic.Bool // the connection is final; set with mu held
++
++	mu       sync.Mutex
++	changed  chan struct{} // closed and replaced on every change below
++	writing  bool          // the hello is being written, or sent again
++	replaced bool          // the first connection was given up
++	failed   error         // the second one was not established
++	closed   bool
++	hello    []byte // what the application wrote so far
++	release  func()
++
++	readDeadline, writeDeadline time.Time
++}
++
++const (
++	tlsRecordHandshake = 0x16
++	// maxRedialHello bounds the copy of the hello. The library sends or
++	// refuses a hello well before.
++	maxRedialHello = 128 << 10
++)
++
++// broadcast is called with mu held.
++func (r *desyncRedial) broadcast() {
++	close(r.changed)
++	r.changed = make(chan struct{})
++}
++
++// settle is called with mu held.
++func (r *desyncRedial) settle() {
++	r.hello = nil
++	r.settled.Store(true)
++	r.broadcast()
++}
++
++// current returns the connection in use.
++func (c *desyncConn) current() (transformed, socket net.Conn) {
++	r := c.redial
++	if r == nil || r.settled.Load() {
++		return c.Conn, c.socket
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	return c.Conn, c.socket
++}
++
++func (c *desyncConn) writeRedial(p []byte) (int, error) {
++	r := c.redial
++	r.writeMu.Lock()
++	defer r.writeMu.Unlock()
++	r.mu.Lock()
++	if r.closed {
++		r.mu.Unlock()
++		return 0, net.ErrClosed
++	}
++	if len(r.hello) == 0 && p[0] != tlsRecordHandshake || len(r.hello)+len(p) > maxRedialHello {
++		r.settle()
++	}
++	conn := c.Conn
++	if r.settled.Load() {
++		r.mu.Unlock()
++		return conn.Write(p)
++	}
++	r.hello = append(r.hello, p...)
++	r.writing = true
++	r.mu.Unlock()
++
++	n, err := conn.Write(p)
++
++	if errors.Is(err, desync.ErrFakeReachedServer) {
++		return c.redialAndWrite(n, len(p), err)
++	}
++	sent := err != nil
++	if tc, ok := conn.(interface{ FakeTTL() (int, bool) }); ok {
++		ttl, _ := tc.FakeTTL()
++		sent = sent || ttl != 0
++	}
++	r.mu.Lock()
++	r.writing = false
++	if sent {
++		r.settle()
++	} else {
++		r.broadcast() // the hello is incomplete: nothing was sent
++	}
++	r.mu.Unlock()
++	return n, err
++}
++
++// redialAndWrite replaces the connection and writes the hello again. It is the
++// only attempt: whatever fails now is the result. n is what the failed write
++// of size bytes returned.
++func (c *desyncConn) redialAndWrite(n, size int, cause error) (int, error) {
++	r := c.redial
++	address := c.socket.RemoteAddr().String()
++	transformed, socket, err := r.connect(address)
++	if err != nil {
++		err = fmt.Errorf("%w; second connection: %w", cause, err)
++		r.mu.Lock()
++		r.writing, r.replaced, r.failed = false, true, err
++		r.settle()
++		r.mu.Unlock()
++		log.Debugln("[desync] %s: %s: %v", r.name, address, err)
++		return n, err
++	}
++	r.mu.Lock()
++	if r.closed {
++		r.mu.Unlock()
++		_ = transformed.Close()
++		return n, net.ErrClosed
++	}
++	c.Conn, c.socket = transformed, socket
++	r.replaced = true
++	r.release = r.track(socket)
++	_ = transformed.SetReadDeadline(r.readDeadline)
++	_ = transformed.SetWriteDeadline(r.writeDeadline)
++	hello := r.hello
++	r.mu.Unlock()
++	log.Debugln("[desync] %s: the fake reached %s, connected again", r.name, address)
++
++	n, err = transformed.Write(hello)
++	// Earlier writes were reported already. What this one sent counts also
++	// when it failed: it may include data that follows the hello.
++	if n -= len(hello) - size; n < 0 {
++		n = 0
++	}
++
++	r.mu.Lock()
++	r.writing = false
++	r.settle()
++	r.mu.Unlock()
++	return n, err
++}
++
++// connect dials within the time of an ordinary dial. The write deadline of the
++// connection, also when it changes meanwhile, and Close end it earlier.
++func (r *desyncRedial) connect(address string) (transformed, socket net.Conn, err error) {
++	ctx, cancel := context.WithTimeout(context.Background(), C.DefaultTCPTimeout)
++	defer cancel()
++	type result struct {
++		transformed, socket net.Conn
++		err                 error
++	}
++	done := make(chan result, 1)
++	go func() {
++		t, s, err := r.dial(ctx, address)
++		done <- result{t, s, err}
++	}()
++	abandon := func(err error) (net.Conn, net.Conn, error) {
++		cancel()
++		go func() {
++			if late := <-done; late.err == nil {
++				_ = late.transformed.Close()
++			}
++		}()
++		return nil, nil, err
++	}
++	for {
++		r.mu.Lock()
++		closed, changed, deadline := r.closed, r.changed, r.writeDeadline
++		r.mu.Unlock()
++		if closed {
++			return abandon(net.ErrClosed)
++		}
++		expired, stop := deadlineTimer(deadline)
++		select {
++		case d := <-done:
++			stop()
++			return d.transformed, d.socket, d.err
++		case <-changed:
++			stop()
++		case <-expired:
++			return abandon(os.ErrDeadlineExceeded)
++		}
++	}
++}
++
++// deadlineTimer returns a channel that fires at t, never for the zero time.
++func deadlineTimer(t time.Time) (<-chan time.Time, func()) {
++	if t.IsZero() {
++		return nil, func() {}
++	}
++	timer := time.NewTimer(time.Until(t))
++	return timer.C, func() { timer.Stop() }
++}
++
++func (c *desyncConn) readRedial(p []byte) (int, error) {
++	r := c.redial
++	for {
++		_, socket := c.current()
++		n, err := socket.Read(p)
++		again, waitErr := r.afterRead(func() bool { return c.socket != socket })
++		if waitErr != nil {
++			return 0, waitErr
++		}
++		if !again {
++			return n, err
++		}
++	}
++}
++
++// afterRead decides about the result of a read: it belongs to the application,
++// or to a connection that was given up and is dropped (again). It waits while
++// the hello is being written. replaced is called with mu held.
++func (r *desyncRedial) afterRead(replaced func() bool) (again bool, err error) {
++	for {
++		r.mu.Lock()
++		if r.closed && r.writing {
++			r.mu.Unlock()
++			return false, net.ErrClosed
++		}
++		if !r.writing {
++			defer r.mu.Unlock()
++			if r.failed != nil {
++				return false, r.failed
++			}
++			if replaced() {
++				return true, nil
++			}
++			if !r.settled.Load() {
++				r.settle() // the application has read from this connection
++			}
++			return false, nil
++		}
++		changed, deadline := r.changed, r.readDeadline
++		r.mu.Unlock()
++		expired, stop := deadlineTimer(deadline)
++		select {
++		case <-changed:
++			stop()
++		case <-expired:
++			return false, os.ErrDeadlineExceeded
++		}
++	}
++}
++
++// setDeadline applies a deadline to the connection in use and keeps it for the
++// second one.
++func (c *desyncConn) setDeadline(t time.Time, read, write bool, set func(net.Conn) error) error {
++	r := c.redial
++	if r == nil || r.settled.Load() {
++		return set(c.Conn)
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if r.closed {
++		return net.ErrClosed
++	}
++	if read {
++		r.readDeadline = t
++	}
++	if write {
++		r.writeDeadline = t
++	}
++	r.broadcast()
++	if err := set(c.Conn); err != nil && !r.writing {
++		return err // while writing, the first connection may be closed already
++	}
++	return nil
++}
++
++func (c *desyncConn) SetDeadline(t time.Time) error {
++	return c.setDeadline(t, true, true, func(conn net.Conn) error { return conn.SetDeadline(t) })
++}
++
++func (c *desyncConn) SetReadDeadline(t time.Time) error {
++	return c.setDeadline(t, true, false, func(conn net.Conn) error { return conn.SetReadDeadline(t) })
++}
++
++func (c *desyncConn) SetWriteDeadline(t time.Time) error {
++	return c.setDeadline(t, false, true, func(conn net.Conn) error { return conn.SetWriteDeadline(t) })
++}
++
++func (c *desyncConn) Close() error {
++	r := c.redial
++	if r == nil {
++		return c.Conn.Close()
++	}
++	r.mu.Lock()
++	conn, release := c.Conn, r.release
++	r.release = nil
++	if !r.closed {
++		r.closed = true
++		r.broadcast()
++	}
++	r.mu.Unlock()
++	if release != nil {
++		release()
++	}
++	return conn.Close()
++}
++
++func (c *desyncConn) LocalAddr() net.Addr {
++	_, socket := c.current()
++	return socket.LocalAddr()
++}
++
++func (c *desyncConn) RemoteAddr() net.Addr {
++	_, socket := c.current()
++	return socket.RemoteAddr()
++}
++
++// ReaderReplaceable implements network.ReaderWithUpstream
++func (c *desyncConn) ReaderReplaceable() bool {
++	return c.redial == nil || c.redial.settled.Load()
++}
++
++// ReaderPossiblyReplaceable implements network.ReaderPossiblyReplaceable: the
++// relay asks again after each read until the connection is final.
++func (c *desyncConn) ReaderPossiblyReplaceable() bool { return !c.ReaderReplaceable() }
+diff --git a/adapter/outbound/desync_redial_linux_test.go b/adapter/outbound/desync_redial_linux_test.go
+new file mode 100644
+index 00000000..349470b4
+--- /dev/null
++++ b/adapter/outbound/desync_redial_linux_test.go
+@@ -0,0 +1,292 @@
++//go:build linux && go1.22
++
++package outbound
++
++import (
++	"bytes"
++	"context"
++	"crypto/tls"
++	"crypto/x509"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	N "github.com/metacubex/mihomo/common/net"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++var loopbackNetworks atomic.Uint32
++
++// listenOwnNetwork listens on a loopback /24 that no other test of the process
++// used: the library remembers per network that the fake reaches the server, and
++// each test has to start without that.
++func listenOwnNetwork() (net.Listener, error) {
++	n := loopbackNetworks.Add(1)
++	return net.Listen("tcp", fmt.Sprintf("127.%d.%d.1:0", 1+(n>>8)%254, n&0xff))
++}
++
++// closeServer echoes over TLS.
++func closeServer(t *testing.T) (addr net.Addr, accepted *atomic.Int32) {
++	t.Helper()
++	ln, err := listenOwnNetwork()
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = ln.Close() })
++	config := &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}}
++	accepted = &atomic.Int32{}
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			accepted.Add(1)
++			go func() {
++				defer c.Close()
++				_ = c.SetDeadline(time.Now().Add(20 * time.Second))
++				tc := tls.Server(c, config)
++				_, _ = io.Copy(tc, tc)
++			}()
++		}
++	}()
++	return ln.Addr(), accepted
++}
++
++// The hop limit reaches every server on loopback, as a fixed TTL does with a
++// server a few hops away. The first connections, all opened at once, must work
++// like the later ones.
++func TestDesyncLinuxFirstConnectionsToCloseServer(t *testing.T) {
++	for _, tc := range []struct {
++		name   string
++		option DesyncOption
++	}{
++		{"fake", DesyncOption{Fake: &DesyncFakeOption{TTL: 3}}},
++		{"split-fake", DesyncOption{Split: "1+s", Fake: &DesyncFakeOption{TTL: 3}}},
++		{"fake-sni", DesyncOption{TLSRec: "1+s", Fake: &DesyncFakeOption{TTL: 3, SNI: []string{"decoy.example"}, Randomize: true}}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			addr, accepted := closeServer(t)
++			d := newTestDesync(t, tc.option)
++			const conns = 30
++			for wave := 0; wave < 3; wave++ {
++				before := accepted.Load()
++				var wg sync.WaitGroup
++				for k := 0; k < conns; k++ {
++					wg.Add(1)
++					go func() {
++						defer wg.Done()
++						if err := echoThroughRelay(d, addr, &tls.Config{InsecureSkipVerify: true, ServerName: "www.youtube.test"}); err != nil {
++							t.Errorf("wave %d connection %d: %v", wave, k, err)
++						}
++					}()
++				}
++				wg.Wait()
++				opened := accepted.Load() - before
++				t.Logf("wave %d: %d connections, %d opened", wave, conns, opened)
++				assert.LessOrEqual(t, opened, int32(2*conns), "one more connection at most")
++				if wave == 0 {
++					assert.Greater(t, opened, int32(conns), "the test did not meet the case")
++				} else {
++					assert.Equal(t, int32(conns), opened, "nothing to repeat")
++				}
++			}
++		})
++	}
++}
++
++// A certificate that does not verify is the client's error: one connection
++// more because of the fake, and none because of the certificate.
++func TestDesyncLinuxNoRedialOnCertificateError(t *testing.T) {
++	addr, accepted := closeServer(t)
++	d := newTestDesync(t, DesyncOption{Fake: &DesyncFakeOption{TTL: 3}})
++	for i, opened := range []int32{2, 1, 1} {
++		before := accepted.Load()
++		err := echoThroughRelay(d, addr, &tls.Config{RootCAs: x509.NewCertPool(), ServerName: "www.youtube.test"})
++		var unknown x509.UnknownAuthorityError
++		assert.True(t, errors.As(err, &unknown), "%v", err)
++		time.Sleep(50 * time.Millisecond)
++		assert.Equal(t, opened, accepted.Load()-before, "connection %d", i)
++	}
++}
++
++func echoThroughRelay(d *Desync, addr net.Addr, config *tls.Config) error {
++	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++	remote, err := d.DialContext(ctx, desyncMetadata(addr))
++	cancel() // as the tunnel does: it must not end the second dial
++	if err != nil {
++		return err
++	}
++	app, inbound := net.Pipe()
++	defer app.Close()
++	go N.Relay(inbound, remote)
++	_ = app.SetDeadline(time.Now().Add(15 * time.Second))
++	tc := tls.Client(app, config)
++	if err := tc.Handshake(); err != nil {
++		return err
++	}
++	msg := make([]byte, 40000)
++	for i := range msg {
++		msg[i] = byte(i * 31 >> 2)
++	}
++	go func() { _, _ = tc.Write(msg) }()
++	got := make([]byte, len(msg))
++	if _, err := io.ReadFull(tc, got); err != nil {
++		return err
++	}
++	if string(got) != string(msg) {
++		return errors.New("the data changed")
++	}
++	return nil
++}
++
++// recordingServer keeps the bytes of every connection, as they arrive.
++type recordingServer struct {
++	addr     net.Addr
++	accepted atomic.Int32
++	wg       sync.WaitGroup
++	mu       sync.Mutex
++	conns    [][]byte
++}
++
++// newRecordingServer acknowledges at once, or, with lateAck, after about 40 ms
++// as a server further away: the library learns only after the whole hello was
++// sent that the fake arrived, not while it holds the fake.
++func newRecordingServer(t *testing.T, lateAck bool) *recordingServer {
++	t.Helper()
++	ln, err := listenOwnNetwork()
++	require.NoError(t, err)
++	s := &recordingServer{addr: ln.Addr()}
++	s.wg.Add(1)
++	go func() {
++		defer s.wg.Done()
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			if lateAck {
++				raw, err := c.(*net.TCPConn).SyscallConn()
++				if err == nil {
++					_ = raw.Control(func(fd uintptr) {
++						_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_QUICKACK, 0)
++					})
++				}
++			}
++			s.accepted.Add(1)
++			s.wg.Add(1)
++			go func() {
++				defer s.wg.Done()
++				defer c.Close()
++				_ = c.SetDeadline(time.Now().Add(20 * time.Second))
++				b, _ := io.ReadAll(c)
++				s.mu.Lock()
++				s.conns = append(s.conns, b)
++				s.mu.Unlock()
++			}()
++		}
++	}()
++	t.Cleanup(func() { _ = ln.Close() })
++	return s
++}
++
++// Early data (0-RTT) may be in the same write as the ClientHello. It must
++// reach the server once at most, over all connections: a lost first connection
++// carries none of it, whether or not the application has read anything.
++func TestDesyncLinuxEarlyDataOnce(t *testing.T) {
++	hello := captureClientHello(t)
++	for _, tc := range []struct {
++		name   string
++		option DesyncOption
++		// surely: an acknowledgement proves the arrival of the fake, so every
++		// connection works. With Disorder it may stay unknown.
++		surely bool
++	}{
++		{"fake", DesyncOption{Fake: &DesyncFakeOption{TTL: 3}}, true},
++		{"split-fake", DesyncOption{Split: "1+s", Fake: &DesyncFakeOption{TTL: 3}}, true},
++		{"disorder-fake", DesyncOption{Split: "1", Disorder: true, Fake: &DesyncFakeOption{TTL: 3}}, false},
++	} {
++		for _, size := range []int{1, 100, 16000, maxRedialHello} {
++			for i, cut := range []int{0, 3, len(hello) - 1, len(hello), 0, 3} {
++				lateAck := i >= 4
++				t.Run(fmt.Sprintf("%s/%d/%d/%v", tc.name, size, cut, lateAck), func(t *testing.T) {
++					const conns = 4 // at once, so that all of them meet the case
++					s := newRecordingServer(t, lateAck)
++					d := newTestDesync(t, tc.option)
++					type result struct {
++						mark, stream []byte
++						err          error
++					}
++					results := make([]result, conns)
++					var wg sync.WaitGroup
++					for k := range results {
++						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++						remote, err := d.DialContext(ctx, desyncMetadata(s.addr))
++						cancel()
++						require.NoError(t, err)
++						require.Eventually(t, func() bool { return int(s.accepted.Load()) > k }, 5*time.Second, time.Millisecond)
++						r := &results[k]
++						r.mark = []byte(fmt.Sprintf("<early data of %d>", k))
++						data := append(append([]byte(nil), r.mark...), make([]byte, size)...)
++						data = append([]byte{0x17, 3, 3, byte(len(data) >> 8), byte(len(data))}, data...)
++						r.stream = append(append([]byte(nil), hello...), data...)
++						wg.Add(1)
++						go func() {
++							defer wg.Done()
++							defer remote.Close()
++							for _, p := range [][]byte{r.stream[:cut], r.stream[cut:]} {
++								if len(p) == 0 {
++									continue
++								}
++								if _, r.err = remote.Write(p); r.err != nil {
++									return
++								}
++							}
++						}()
++					}
++					wg.Wait()
++					// All clients are done. Wait until the server has read every
++					// connection to its end, the second ones included.
++					last, since := int32(-1), time.Now()
++					require.Eventually(t, func() bool {
++						s.mu.Lock()
++						defer s.mu.Unlock()
++						if n := s.accepted.Load(); n != last || int(n) != len(s.conns) {
++							last, since = n, time.Now()
++						}
++						return int(last) >= conns && time.Since(since) > 50*time.Millisecond
++					}, 20*time.Second, 5*time.Millisecond)
++					s.mu.Lock()
++					defer s.mu.Unlock()
++					for k, r := range results {
++						seen, whole := 0, 0
++						for _, b := range s.conns {
++							seen += bytes.Count(b, r.mark)
++							if bytes.Equal(b, r.stream) {
++								whole++
++							}
++						}
++						if r.err != nil {
++							assert.Zero(t, seen, "connection %d failed: %v", k, r.err)
++						} else {
++							assert.Equal(t, 1, seen, "connection %d", k)
++						}
++						if tc.surely && len(r.stream) <= maxRedialHello {
++							assert.NoError(t, r.err, "connection %d", k)
++							assert.Equal(t, 1, whole, "connection %d", k)
++						}
++					}
++					if tc.surely && len(hello)+size <= maxRedialHello/2 {
++						assert.Greater(t, len(s.conns), conns, "the test did not meet the case")
++					}
++				})
++			}
++		}
++	}
++}
+diff --git a/adapter/outbound/desync_redial_test.go b/adapter/outbound/desync_redial_test.go
+new file mode 100644
+index 00000000..4071ebd6
+--- /dev/null
++++ b/adapter/outbound/desync_redial_test.go
+@@ -0,0 +1,392 @@
++//go:build go1.22
++
++package outbound
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"net"
++	"os"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	N "github.com/metacubex/mihomo/common/net"
++
++	"github.com/Nemu-x/desync"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// fakedConn stands for the *desync.Conn of a connection. Like the library it
++// takes an incomplete hello without sending it, and fails the write that
++// completes the hello with err.
++type fakedConn struct {
++	net.Conn
++	need int // bytes of the hello
++	err  error
++	got  []byte
++	sent bool
++	// answer runs while the hello is being written, when the server has it.
++	answer func()
++}
++
++func (c *fakedConn) FakeTTL() (int, bool) {
++	if c.sent {
++		return 3, false
++	}
++	return 0, false
++}
++
++func (c *fakedConn) Write(p []byte) (int, error) {
++	if c.sent {
++		return c.Conn.Write(p)
++	}
++	c.got = append(c.got, p...)
++	if len(c.got) < c.need {
++		return len(p), nil
++	}
++	c.sent = true
++	if c.answer != nil {
++		c.answer()
++	}
++	if c.err != nil {
++		_ = c.Conn.Close()
++		return 0, c.err
++	}
++	if _, err := c.Conn.Write(c.got); err != nil {
++		return 0, err
++	}
++	return len(p), nil
++}
++
++func tcpPair(t *testing.T) (client, server net.Conn) {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer ln.Close()
++	client, err = net.Dial("tcp", ln.Addr().String())
++	require.NoError(t, err)
++	server, err = ln.Accept()
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
++	return client, server
++}
++
++type redialLab struct {
++	conn            *desyncConn
++	server, server2 net.Conn
++	client2         net.Conn
++	dials, released atomic.Int32
++	address         string
++}
++
++var testHello = append([]byte{tlsRecordHandshake, 3, 1}, bytes.Repeat([]byte("hello"), 100)...)
++
++func newRedialLab(t *testing.T, first, second error) *redialLab {
++	t.Helper()
++	l := &redialLab{}
++	client, server := tcpPair(t)
++	l.server = server
++	l.client2, l.server2 = tcpPair(t)
++	l.conn = &desyncConn{Conn: &fakedConn{Conn: client, need: len(testHello), err: first}, socket: client}
++	l.conn.redial = &desyncRedial{
++		changed: make(chan struct{}),
++		track:   func(net.Conn) func() { return func() { l.released.Add(1) } },
++		dial: func(_ context.Context, address string) (net.Conn, net.Conn, error) {
++			l.dials.Add(1)
++			l.address = address
++			return &fakedConn{Conn: l.client2, need: len(testHello), err: second}, l.client2, nil
++		},
++	}
++	return l
++}
++
++func readAllFrom(t *testing.T, c net.Conn) []byte {
++	t.Helper()
++	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
++	b, err := io.ReadAll(c)
++	require.NoError(t, err)
++	return b
++}
++
++func TestDesyncRedialSendsHelloOnce(t *testing.T) {
++	early, later := []byte("early data"), []byte("application data")
++	for name, writes := range map[string][][]byte{
++		"one write":      {testHello},
++		"hello in parts": {testHello[:1], testHello[1:7], testHello[7:]},
++		"with more":      {testHello[:9], append(append([]byte(nil), testHello[9:]...), early...)},
++	} {
++		t.Run(name, func(t *testing.T) {
++			l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++			remote, local := l.conn.RemoteAddr().String(), l.conn.LocalAddr().String()
++			// the server's answer to the decoy
++			_, err := l.server.Write([]byte("answer to the decoy"))
++			require.NoError(t, err)
++			want := bytes.Join(append(writes, later), nil)
++			for _, p := range append(writes, later) {
++				n, err := l.conn.Write(p)
++				require.NoError(t, err)
++				require.Equal(t, len(p), n)
++			}
++			_, err = l.server2.Write([]byte("answer"))
++			require.NoError(t, err)
++			b := make([]byte, 64)
++			n, err := l.conn.Read(b)
++			require.NoError(t, err)
++			assert.Equal(t, "answer", string(b[:n]), "only the second connection is read")
++
++			assert.Equal(t, int32(1), l.dials.Load())
++			assert.Equal(t, remote, l.address, "the same address, not the name")
++			assert.NotEqual(t, local, l.conn.LocalAddr().String(), "a new socket")
++			require.NoError(t, l.conn.CloseWrite())
++			assert.Equal(t, want, readAllFrom(t, l.server2), "every byte once")
++			_ = l.server.SetReadDeadline(time.Now().Add(5 * time.Second))
++			first, _ := io.ReadAll(l.server) // closed with the answer unread: a reset
++			assert.Empty(t, first)
++			require.NoError(t, l.conn.Close())
++			_ = l.conn.Close()
++			assert.Equal(t, int32(1), l.released.Load())
++		})
++	}
++}
++
++// A read that is waiting while the hello is written gets the second
++// connection's data, and nothing of the first one.
++func TestDesyncRedialPendingRead(t *testing.T) {
++	l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++	dial := l.conn.redial.dial
++	l.conn.redial.dial = func(ctx context.Context, address string) (net.Conn, net.Conn, error) {
++		time.Sleep(50 * time.Millisecond) // the read is dropped and waits
++		return dial(ctx, address)
++	}
++	got := make(chan string, 1)
++	go func() {
++		b := make([]byte, 64)
++		n, err := l.conn.Read(b)
++		if err != nil {
++			got <- err.Error()
++			return
++		}
++		got <- string(b[:n])
++	}()
++	time.Sleep(20 * time.Millisecond)
++	_, err := l.conn.Write(testHello)
++	require.NoError(t, err)
++	_, err = l.server2.Write([]byte("answer"))
++	require.NoError(t, err)
++	assert.Equal(t, "answer", <-got)
++}
++
++func TestDesyncRedialOnlyOnce(t *testing.T) {
++	l := newRedialLab(t, desync.ErrFakeReachedServer, desync.ErrFakeReachedServer)
++	_, err := l.conn.Write(testHello)
++	assert.ErrorIs(t, err, desync.ErrFakeReachedServer)
++	_, err = l.conn.Write(testHello)
++	assert.Error(t, err)
++	assert.Equal(t, int32(1), l.dials.Load())
++}
++
++// failingConn accepts some bytes and then fails.
++type failingConn struct {
++	net.Conn
++	accepts int
++}
++
++func (c *failingConn) Write(p []byte) (int, error) {
++	n, _ := c.Conn.Write(p[:min(c.accepts, len(p))])
++	return n, syscall.EPIPE
++}
++
++// When the second connection breaks after data that follows the hello was
++// sent, the caller must see that some of it left.
++func TestDesyncRedialReportsWhatWasSent(t *testing.T) {
++	early := []byte("early data")
++	first, last := testHello[:9], append(append([]byte(nil), testHello[9:]...), early...)
++	for name, tc := range map[string]struct{ accepts, want int }{
++		"nothing":            {0, 0},
++		"earlier write only": {5, 0},
++		"part of the hello":  {20, 11},
++		"part of the data":   {len(testHello) + 4, len(last) - len(early) + 4},
++	} {
++		t.Run(name, func(t *testing.T) {
++			l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++			l.conn.redial.dial = func(context.Context, string) (net.Conn, net.Conn, error) {
++				l.dials.Add(1)
++				return &failingConn{l.client2, tc.accepts}, l.client2, nil
++			}
++			_, err := l.conn.Write(first)
++			require.NoError(t, err)
++			n, err := l.conn.Write(last)
++			assert.ErrorIs(t, err, syscall.EPIPE)
++			assert.Equal(t, tc.want, n)
++			_, err = l.conn.Write(last)
++			assert.Error(t, err)
++			assert.Equal(t, int32(1), l.dials.Load())
++		})
++	}
++}
++
++func TestDesyncRedialFailedDial(t *testing.T) {
++	l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++	l.conn.redial.dial = func(context.Context, string) (net.Conn, net.Conn, error) {
++		l.dials.Add(1)
++		return nil, nil, syscall.ECONNREFUSED
++	}
++	_, err := l.server.Write([]byte("answer to the decoy"))
++	require.NoError(t, err)
++	read := make(chan error, 1)
++	_, err = l.conn.Write(testHello)
++	assert.ErrorIs(t, err, desync.ErrFakeReachedServer)
++	assert.ErrorIs(t, err, syscall.ECONNREFUSED)
++	go func() { _, err := l.conn.Read(make([]byte, 64)); read <- err }()
++	assert.Error(t, <-read, "the answer to the decoy is not handed out")
++	_, err = l.conn.Write(testHello)
++	assert.Error(t, err)
++	assert.Equal(t, int32(1), l.dials.Load())
++}
++
++func TestDesyncNoRedial(t *testing.T) {
++	for name, cause := range map[string]error{
++		"reset": syscall.ECONNRESET, "timeout": os.ErrDeadlineExceeded, "closed": net.ErrClosed,
++		"busy": desync.ErrFakeBusy, "prefix": desync.ErrFakePrefix, "eof": io.EOF,
++	} {
++		t.Run(name, func(t *testing.T) {
++			l := newRedialLab(t, cause, nil)
++			_, err := l.conn.Write(testHello)
++			assert.ErrorIs(t, err, cause)
++			assert.Zero(t, l.dials.Load())
++		})
++	}
++	t.Run("application has read", func(t *testing.T) {
++		l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++		_, err := l.server.Write([]byte("greeting"))
++		require.NoError(t, err)
++		_, err = l.conn.Read(make([]byte, 8))
++		require.NoError(t, err)
++		_, err = l.conn.Write(testHello)
++		assert.ErrorIs(t, err, desync.ErrFakeReachedServer)
++		assert.Zero(t, l.dials.Load())
++	})
++	t.Run("after the hello", func(t *testing.T) {
++		l := newRedialLab(t, nil, nil)
++		_, err := l.conn.Write(testHello)
++		require.NoError(t, err)
++		first := l.conn.Conn.(*fakedConn)
++		first.sent, first.err = false, desync.ErrFakeReachedServer // cannot happen
++		_, err = l.conn.Write([]byte("application data"))
++		assert.ErrorIs(t, err, desync.ErrFakeReachedServer)
++		assert.Zero(t, l.dials.Load())
++	})
++	t.Run("not TLS", func(t *testing.T) {
++		l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++		_, _ = l.conn.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
++		assert.True(t, l.conn.ReaderReplaceable())
++		_, err := l.conn.Write(testHello)
++		assert.ErrorIs(t, err, desync.ErrFakeReachedServer)
++		assert.Zero(t, l.dials.Load())
++	})
++}
++
++func TestDesyncRedialIsBounded(t *testing.T) {
++	for name, tc := range map[string]struct {
++		stop func(*desyncConn)
++		want error
++	}{
++		"deadline":           {func(c *desyncConn) { _ = c.SetDeadline(time.Now().Add(50 * time.Millisecond)) }, os.ErrDeadlineExceeded},
++		"write deadline":     {func(c *desyncConn) { _ = c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)) }, os.ErrDeadlineExceeded},
++		"deadline meanwhile": {func(c *desyncConn) { time.AfterFunc(50*time.Millisecond, func() { _ = c.SetDeadline(time.Now()) }) }, os.ErrDeadlineExceeded},
++		"deadline is shorter": {func(c *desyncConn) {
++			_ = c.SetDeadline(time.Now().Add(time.Hour))
++			time.AfterFunc(50*time.Millisecond, func() { _ = c.SetWriteDeadline(time.Now()) })
++		}, os.ErrDeadlineExceeded},
++		"close": {func(c *desyncConn) { time.AfterFunc(50*time.Millisecond, func() { _ = c.Close() }) }, net.ErrClosed},
++	} {
++		t.Run(name, func(t *testing.T) {
++			l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++			let, cancelled := make(chan struct{}), make(chan struct{})
++			l.conn.redial.dial = func(ctx context.Context, _ string) (net.Conn, net.Conn, error) {
++				<-ctx.Done()
++				close(cancelled)
++				<-let
++				return l.client2, l.client2, nil // connected too late
++			}
++			tc.stop(l.conn)
++			start := time.Now()
++			_, err := l.conn.Write(testHello)
++			assert.ErrorIs(t, err, tc.want)
++			assert.Less(t, time.Since(start), 3*time.Second)
++			<-cancelled
++			close(let)
++			assert.Empty(t, readAllFrom(t, l.server2), "the late connection is closed unused")
++		})
++	}
++	t.Run("deadlines reach the new socket", func(t *testing.T) {
++		l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++		require.NoError(t, l.conn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
++		_, err := l.conn.Write(testHello)
++		require.NoError(t, err)
++		_, err = l.conn.Read(make([]byte, 1))
++		assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
++	})
++	t.Run("read deadline while dialing", func(t *testing.T) {
++		l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++		l.conn.redial.dial = func(ctx context.Context, _ string) (net.Conn, net.Conn, error) {
++			<-ctx.Done()
++			return nil, nil, ctx.Err()
++		}
++		written := make(chan struct{})
++		go func() { defer close(written); _, _ = l.conn.Write(testHello) }()
++		require.Eventually(t, func() bool {
++			l.conn.redial.mu.Lock()
++			defer l.conn.redial.mu.Unlock()
++			return l.conn.redial.writing
++		}, time.Second, time.Millisecond)
++		require.NoError(t, l.conn.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
++		_, err := l.conn.Read(make([]byte, 1))
++		assert.ErrorIs(t, err, os.ErrDeadlineExceeded)
++		_ = l.conn.Close()
++		<-written
++	})
++}
++
++// The relay starts to read before the hello is written, and may take the
++// socket for itself only when the connection is final.
++func TestDesyncRedialRelay(t *testing.T) {
++	const conns = 40
++	var wg sync.WaitGroup
++	for i := 0; i < conns; i++ {
++		l := newRedialLab(t, desync.ErrFakeReachedServer, nil)
++		app, accepted := tcpPair(t)
++		assert.False(t, l.conn.ReaderReplaceable())
++		assert.True(t, l.conn.ReaderPossiblyReplaceable())
++		l.conn.Conn.(*fakedConn).answer = func() {
++			_, _ = l.server.Write([]byte("answer to the decoy"))
++			time.Sleep(5 * time.Millisecond) // the relay has read it
++		}
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			go N.Relay(accepted, N.NewExtendedConn(l.conn))
++			go func() { _, _ = io.Copy(l.server2, l.server2); _ = l.server2.Close() }()
++			payload := append(append([]byte(nil), testHello...), bytes.Repeat([]byte("data"), 50000)...)
++			go func() {
++				_, _ = app.Write(payload[:100])
++				_, _ = app.Write(payload[100:])
++				_ = app.(*net.TCPConn).CloseWrite()
++			}()
++			_ = app.SetReadDeadline(time.Now().Add(20 * time.Second))
++			got, err := io.ReadAll(app)
++			if err != nil || !bytes.Equal(got, payload) {
++				t.Errorf("echo: %d of %d bytes, %v", len(got), len(payload), err)
++			}
++			if !l.conn.ReaderReplaceable() || l.dials.Load() != 1 {
++				t.Errorf("not final, or %d dials", l.dials.Load())
++			}
++		}()
++	}
++	wg.Wait()
++}
+diff --git a/component/loopback/detector.go b/component/loopback/detector.go
+index 59d16ca8..3e6df285 100644
+--- a/component/loopback/detector.go
++++ b/component/loopback/detector.go
+@@ -3,6 +3,7 @@ package loopback
+ import (
+ 	"errors"
+ 	"fmt"
++	"net"
+ 	"net/netip"
+ 	"os"
+ 	"strconv"
+@@ -37,21 +38,30 @@ func NewDetector() *Detector {
+ }
+ 
+ func (l *Detector) NewConn(conn C.Conn) C.Conn {
+-	if l == nil {
++	release := l.Track(conn)
++	if release == nil {
+ 		return conn
+ 	}
++	return callback.NewCloseCallbackConn(conn, release)
++}
++
++// Track registers conn like NewConn until release is called, for a connection
++// that takes the place of another one (SlothClash core patch 0057). release is
++// nil when there is nothing to release.
++func (l *Detector) Track(conn net.Conn) (release func()) {
++	if l == nil {
++		return nil
++	}
+ 	metadata := C.Metadata{}
+ 	if metadata.SetRemoteAddr(conn.LocalAddr()) != nil {
+-		return conn
++		return nil
+ 	}
+ 	connAddr := metadata.AddrPort()
+ 	if !connAddr.IsValid() {
+-		return conn
++		return nil
+ 	}
+ 	l.connMap.Store(connAddr, struct{}{})
+-	return callback.NewCloseCallbackConn(conn, func() {
+-		l.connMap.Delete(connAddr)
+-	})
++	return func() { l.connMap.Delete(connAddr) }
+ }
+ 
+ func (l *Detector) NewPacketConn(conn C.PacketConn) C.PacketConn {

@@ -11,7 +11,7 @@ import (
 )
 
 // Platform is what the desync library implements on this OS. The app pins the
-// library version core patch 0054 pins, so a candidate generated from these
+// library version core patch 0056 pins, so a candidate generated from these
 // capabilities is one the core accepts: a method the OS lacks is never
 // written, since the core rejects the whole config with it.
 var Platform = dlib.PlatformCapabilities()
@@ -45,7 +45,7 @@ func Allowed(caps dlib.Capabilities) dlib.Capabilities {
 }
 
 // Candidate is one strategy a route can use: a preset of the desync library's
-// catalog or one of ownPresets. ID is the catalog's stable ID (persisted in the winner cache);
+// catalog. ID is the catalog's stable ID (persisted in the winner cache);
 // Name(route) is the generated outbound implementing it on route.
 type Candidate struct {
 	ID string
@@ -63,43 +63,9 @@ func (c Candidate) Name(route string) string { return route + "-" + c.ID }
 // the plain DIRECT member of its group, with no transform.
 const DirectID = "direct"
 
-// denseRecords cuts a TLS record every 6 bytes from the server name on.
-// Filters look for the end of the name ("googlevideo.com"), and every cut of
-// the catalog is near its start: "www|.youtube.com" leaves what they look for
-// in one piece. A filter that gives up on a ClientHello longer than one packet
-// hides that as long as the name is in the first packet, but Chrome
-// shuffles its extensions and puts the name into the second one in every other
-// connection. The spacing cuts any blocked name of 7 characters or more, wherever it is
-// within the first 60; a cut past the name is harmless.
-var denseRecords = func() (cuts []dlib.Pos) {
-	for at := 6; at <= 60; at += 6 {
-		cuts = append(cuts, dlib.Pos{Offset: at, FromSNI: true})
-	}
-	return cuts
-}()
-
-// ownPresets are the strategies the library's catalog lacks, in its form (the
-// ID is made from the options in the same way). Both were measured 2026-12-25
-// on a filtered network with the ClientHellos of Chrome 133 and 155, Firefox
-// 156 and small ones: of 40 connections of Chrome 155 the record splits passed
-// 17 to 26 (www.youtube.com, redirector.googlevideo.com) and none to the video
-// servers in the provider's network.
-func ownPresets() []presets.Preset {
-	return []presets.Preset{
-		{Name: "tlsrec-dense", Description: "TLS records split every 6 bytes through the server name",
-			Options: dlib.Options{TLSRec: slices.Clone(denseRecords)}, Rank: 11},
-		// The one strategy that passed YouTube's video servers every time. The
-		// first byte is sent again by TCP, about 50 ms per connection.
-		{Name: "tlsrec-dense-disorder-1", Description: "TLS records split every 6 bytes through the server name, first byte sent with hop limit 1",
-			Options: dlib.Options{TLSRec: slices.Clone(denseRecords), Split: []dlib.Pos{{Offset: 1}}, Disorder: true},
-			Needs:   []presets.Feature{presets.FeatureDisorder}, Rank: 41},
-	}
-}
-
-// TCPPresets is the library's catalog and the app's own strategies.
-func TCPPresets() []presets.Preset { return append(presets.TCP(), ownPresets()...) }
-
-// youtubeLeads are tried first for YouTube when nothing is cached.
+// youtubeLeads are tried first for YouTube when nothing is cached. On the
+// network measured 2026-12-25 only the first of them passed YouTube's video
+// servers inside the provider's network.
 var youtubeLeads = []string{"tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}
 
 // discordLeads are tried first for Discord. Some networks pass its handshake
@@ -135,7 +101,7 @@ func Candidates(service string, caps dlib.Capabilities) []Candidate {
 		}
 		return out
 	}
-	usable, _ := presets.Filter(TCPPresets(), caps)
+	usable, _ := presets.Filter(presets.TCP(), caps)
 	for _, p := range presets.Ranked(usable) {
 		o := p.Options
 		if !o.Enabled() || !tcpExpressible(o) {
@@ -378,11 +344,6 @@ func cachedID(id string) string {
 	}
 	if _, ok := presets.ByID(id); ok {
 		return id
-	}
-	for _, p := range ownPresets() {
-		if p.ID() == id {
-			return id
-		}
 	}
 	return ""
 }

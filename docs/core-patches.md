@@ -1323,6 +1323,23 @@ not count it towards the failures that start a health check. The desktop control
 The health check is ported from getmikan/Citrus#253 (`b25bf1d0`). Tests: `adapter`,
 `adapter/outboundgroup`. mihomo: none claimed.
 
+### 0057 Desync connects once more when the fake reached the server
+
+A fixed `fake.ttl` can reach a server a few hops away, which then gets the decoy in place of the
+ClientHello. The library notices it on Linux (0056) and leaves the decoy out of the next connections,
+but the first ones would fail. The desync outbound now replaces such a connection itself: only for
+that error, never after a timeout, a reset, a TLS or certificate error; once; on a new socket with the
+options of the first, to the same address, within the ordinary dial timeout and the write deadline.
+Data after the ClientHello, 0-RTT included, is sent for the first time on the second connection. A
+connection the application has read from is not replaced.
+
+Limits: Windows cannot tell that a fake arrived, so nothing changes there. With `disorder` and `fake`
+the cause sometimes stays unknown and the failure is returned as before. With a round trip of 20-28 ms
+up to 1.6 % of the first connections are not recognised (Nemu-x/desync#27).
+
+Ported from getmikan/Citrus#252 (`c8933861`). Tests: `adapter/outbound`, on the wire on Linux. mihomo:
+none claimed.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

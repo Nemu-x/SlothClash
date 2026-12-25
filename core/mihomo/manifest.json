@@ -239,6 +239,10 @@
     {
       "file": "0056-desync-v0.3.1.patch",
       "sha256": "5c850df2711f40d26b0b8ce75bed57510f7945e2d57b083b2cb7a825ddab4683"
+    },
+    {
+      "file": "0057-desync-redial.patch",
+      "sha256": "d9798cfa54fe9d9f612e1fd7d1c086024300b4864a9d89273e41d17f1336db37"
     }
   ],
   "assets": {

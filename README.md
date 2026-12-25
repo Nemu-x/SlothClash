@@ -32,8 +32,10 @@ Sloth Clash is a **GPL-3.0** GUI around **Mihomo** (Clash Meta). This repository
 
 - Profiles, proxies, rules, and merge / script-style config workflows in the UI  
 - Mihomo core integration (stable channel via prebuild)  
+- **Desync**: YouTube, Discord and your own sites without a VPN, with a strategy picked for your network ([docs](docs/desync.md))  
+- Current browser TLS fingerprints, Chrome 155 and Firefox 160, with a Compatibility switch ([docs](docs/fingerprints.md))  
 - One-click **Proxy** / **TUN** traffic modes with a live connection-health status  
-- Visual + YAML rule editor, live connections monitor, and a diagnostics/advanced panel  
+- Visual + YAML rule editor, live connections monitor with a list of failed connections, and a diagnostics/advanced panel  
 - Signed, fail-closed **in-app updates** (Windows) with UAC-elevated installer hand-off  
 - Windows service installer bundle + sidecar layout compatible with Wails packaging  
 - Deep link scheme `slothclash://` (see `wails.json`)
@@ -79,6 +81,8 @@ Sloth Clash is a **GPL-3.0** GUI around **Mihomo** (Clash Meta). This repository
 | Linux (ARM64, rpm) | [sloth-clash-linux-arm64.rpm](https://github.com/Nemu-x/SlothClash/releases/latest/download/sloth-clash-linux-arm64.rpm) |
 | Linux (ARM64, Arch) | [sloth-clash-linux-arm64.pkg.tar.zst](https://github.com/Nemu-x/SlothClash/releases/latest/download/sloth-clash-linux-arm64.pkg.tar.zst) |
 | Linux (ARM64, tar.gz) | [sloth-clash-linux-arm64.tar.gz](https://github.com/Nemu-x/SlothClash/releases/latest/download/sloth-clash-linux-arm64.tar.gz) |
+
+> **Windows on ARM64:** the app itself is a native ARM64 program, but the mihomo core inside it is the x64 build and runs through the x64 emulation of Windows 11. Versions 1.0.0 and 1.1.0 are both built this way. A native core is planned for a later version.
 
 Linux packages install a menu entry, the app icon, and the `slothclash://` link handler. The AppImage is self-contained (GTK and WebKitGTK bundled, runs on Ubuntu 22.04 and newer) and carries update information for AppImageUpdate; the tar.gz needs `webkit2gtk-4.1` + `gtk3` from your distro. TUN mode needs the helper service: Settings → **Install service** asks for authorisation via polkit (`pkexec`) and installs a systemd unit; without polkit the app shows the one-time `sudo` command to run instead.
 

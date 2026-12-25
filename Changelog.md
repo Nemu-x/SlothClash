@@ -1,3 +1,89 @@
+## Sloth Clash desktop `1.1.0` — 2026-12-26
+
+> ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.
+
+### English
+
+**🎯 Desync picks strategies by what really works**
+- The automatic search checks more than the page: for YouTube also the player and a video server, for Discord also the gateway and files from its CDN. It sends the same handshake as a browser, and prefers strategies that also pass with a small one, as other programs send.
+- New strategies for networks where the page opened but videos did not play.
+- A network that is down, a core that reloads or a full queue of decoys no longer counts against a strategy that works.
+- After this update the search runs once more on every network: results are kept per core build.
+- Desync library 0.3.1. Linux: a decoy that reached the server no longer breaks the connection, the core connects once more.
+
+**🛰️ Mihomo core updated to `v1.19.36`**
+- All Sloth Clash core changes carry over.
+
+**🦊 Modern browser fingerprints**
+- `chrome` and `auto` now send Chrome 155, `firefox` sends Firefox 160. The TLS fingerprint card in Settings switches back to the older ones (Compatibility). Names with a version are never changed. In Modern mode the app tells your subscription provider so with a request header.
+
+**🔎 Failed connections**
+- The Connections screen has a new tab with the connections that did not succeed. They are kept in memory only.
+
+**🗺️ Smaller installers**
+- Geo databases are no longer inside the installer. The app downloads the ones your profile needs on the first connection, so that connection needs access to the download address.
+
+**🔧 For profile authors**
+- `fallback-urls` for HTTP proxy and rule providers: the next address is tried also when an answer is a web page, is broken or has nothing usable in it. An address on another host never gets the tokens of the main one, so a mirror that needs a token has to carry it in its own address.
+- `tun.udp-session-limit` (4096 by default) keeps programs with thousands of UDP sockets from using up the ports of the system.
+- Sudoku v2 with the HTTP mask over plain HTTP no longer loses connections now and then.
+- Health checks accept `min-bytes` and `stall`, and then read a body instead of headers only.
+- `finalmask`: stricter checks of the settings, port lists in `udphop`, separate length and delay per piece in `fragment`.
+
+**⚠️ What behaves differently**
+- `support-x25519mlkem768: false` now means never. A node with this line no longer connects to servers that require the hybrid key exchange; remove the line to let the core choose.
+- The compact `xdns` spelling is an error: it could not carry a connection. The profile still loads, the node does not connect, and the core log shows the current spelling.
+- `xmc` works with Xray up to 26.11.9: later versions changed its format.
+
+**🔒 Privacy**
+- Download errors no longer show the subscription address.
+- Redirects of a provider to another site no longer carry the subscription address or its tokens.
+
+**📌 Known limitations**
+- Windows on ARM64: the app is native, the core inside it is the x64 build and runs through the x64 emulation of Windows 11, as in 1.0.0.
+- Windows: Desync strategies with a TCP decoy fail now and then, the cause is not known yet ([#178](https://github.com/Nemu-x/SlothClash/issues/178)).
+
+### Русский
+
+**🎯 Desync выбирает стратегию по тому, что действительно работает**
+- Автоподбор проверяет не только страницу: у YouTube ещё плеер и видеосервер, у Discord ещё gateway и файлы с CDN. Он отправляет такое же рукопожатие, как браузер, и предпочитает стратегии, которые проходят и с маленьким рукопожатием, как у других программ.
+- Новые стратегии для сетей, где страница открывалась, а видео не играло.
+- Пропавшая сеть, перезагрузка ядра или полная очередь приманок больше не засчитываются как провал рабочей стратегии.
+- После этого обновления подбор пройдёт заново в каждой сети: результаты хранятся для конкретной сборки ядра.
+- Библиотека Desync 0.3.1. Linux: приманка, дошедшая до сервера, больше не обрывает соединение, ядро подключается ещё один раз.
+
+**🛰️ Ядро mihomo обновлено до `v1.19.36`**
+- Все изменения ядра Sloth Clash перенесены.
+
+**🦊 Современные отпечатки браузеров**
+- `chrome` и `auto` теперь отправляют Chrome 155, `firefox` — Firefox 160. Вернуть прежние можно в Настройках, на карточке отпечатка TLS (режим совместимости). Имена с версией не меняются никогда. В современном режиме приложение сообщает об этом провайдеру подписки заголовком запроса.
+
+**🔎 Неудачные соединения**
+- На экране соединений появилась вкладка с теми, что не удались. Они хранятся только в памяти.
+
+**🗺️ Установщики стали меньше**
+- Геобаз внутри установщика больше нет. Приложение скачивает нужные профилю при первом подключении, поэтому для него нужен доступ к адресу загрузки.
+
+**🔧 Для авторов профилей**
+- `fallback-urls` для HTTP-провайдеров прокси и правил: следующий адрес пробуется и тогда, когда в ответе веб-страница, повреждённый файл или нет ничего пригодного. Адрес на другом хосте никогда не получает токены основного, поэтому зеркало, которому нужен токен, должно содержать его в своём адресе.
+- `tun.udp-session-limit` (по умолчанию 4096) не даёт программам с тысячами UDP-сокетов занять все порты системы.
+- Sudoku v2 с HTTP-маской поверх обычного HTTP больше не теряет соединения время от времени.
+- Проверки узлов понимают `min-bytes` и `stall` и тогда читают тело ответа, а не только заголовки.
+- `finalmask`: более строгая проверка настроек, списки портов в `udphop`, отдельные длина и задержка для каждой части в `fragment`.
+
+**⚠️ Что изменилось в поведении**
+- `support-x25519mlkem768: false` теперь значит «никогда». Узел с этой строкой не подключится к серверу, который требует гибридный обмен ключами; уберите строку, и ядро выберет само.
+- Компактная запись `xdns` теперь ошибка: соединение через неё не могло работать. Профиль загружается, узел не подключается, в логе ядра показана текущая запись.
+- `xmc` работает с Xray до 26.11.9: в более новых версиях формат изменился.
+
+**🔒 Приватность**
+- В ошибках загрузки больше не видно адреса подписки.
+- Перенаправление провайдера на другой сайт больше не передаёт туда адрес подписки и её токены.
+
+**📌 Известные ограничения**
+- Windows на ARM64: приложение нативное, а ядро внутри него собрано для x64 и работает через эмуляцию x64 в Windows 11, как и в 1.0.0.
+- Windows: стратегии Desync с TCP-приманкой изредка не срабатывают, причина пока неизвестна ([#178](https://github.com/Nemu-x/SlothClash/issues/178)).
+
 ## Sloth Clash desktop `1.0.0` — 2026-12-19
 
 ### English

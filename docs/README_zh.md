@@ -31,6 +31,8 @@
 
 - 配置项、代理、规则及 merge / 脚本类工作流  
 - 集成 Mihomo 内核（stable，可选 alpha 通道由 prebuild 提供）  
+- **Desync**：无需 VPN 即可访问 YouTube、Discord 和你自己的网站，并为当前网络选择策略（[说明](desync.md)）  
+- 最新浏览器 TLS 指纹（Chrome 155、Firefox 160），可切换到兼容模式（[说明](fingerprints.md)）  
 - 一键切换 **Proxy** / **TUN** 流量模式，并显示实时连接健康状态  
 - 可视化 + YAML 规则编辑器、实时连接监视、诊断/高级面板  
 - 已签名、fail-closed 的**应用内更新**（Windows），通过 UAC 提权运行安装程序  
@@ -62,6 +64,8 @@
 
 本应用发布：[SlothClash releases](https://github.com/Nemu-x/SlothClash/releases)。  
 构建时使用的服务程序：[sloth-clash-service-ipc releases](https://github.com/Nemu-x/sloth-clash-service-ipc/releases)。
+
+> **Windows ARM64：** 应用本身是原生 ARM64 程序，但内置的 mihomo 内核是 x64 版本，通过 Windows 11 的 x64 模拟运行。1.0.0 和 1.1.0 均如此，原生内核计划在后续版本提供。
 
 ## 本地构建
 

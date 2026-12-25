@@ -1437,6 +1437,24 @@ the check of the certificate are the same in all three.
 Tests: `component/tls` (the choice, and the ClientHello on the wire under every policy), `adapter`.
 mihomo: none claimed. Delete with 0002.
 
+### 0062 Sudoku: the HTTP mask keeps its connections
+
+From getmikan/Citrus#255 (58e6be96), unchanged. A Sudoku v2 server hangs up on a client that sends
+nothing for one second, as it takes it for a probe. Over plain HTTP (`httpmask`) that could hit real
+clients: the HTTP transport opens spare connections and leaves them silent, and a push sent over one
+at that moment failed and broke the carried connection with all its streams.
+
+- The client dials when the first bytes are written. HTTPS and HTTP/3 are unchanged.
+- A server too busy to read within the second looks once more, for at most 50 ms. A silent client is
+  still dropped after a second.
+
+The two parts work independently: an updated client also helps with an old server. A badly overloaded
+machine can still lose a connection, as only a longer wait would cover that and it would weaken the
+answer to probes. No option, default or wire format changes.
+
+Tests: `transport/sudoku/tsudoku` and its `httpht`. mihomo: none claimed; the code is the same in
+v1.19.36. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

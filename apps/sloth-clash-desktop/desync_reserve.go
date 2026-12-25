@@ -28,8 +28,12 @@ type desyncReserveRecovery struct {
 	passed      int
 }
 
+// desyncRecoveryGap is the longest pause between two successes: the wait
+// between background searches, one search budget and the checks after it.
+const desyncRecoveryGap = 110 * time.Second
+
 func (r *desyncReserveRecovery) observe(now time.Time, candidate string, ok bool) bool {
-	if !r.last.IsZero() && now.Sub(r.last) > 90*time.Second {
+	if !r.last.IsZero() && now.Sub(r.last) > desyncRecoveryGap {
 		r.passed = 0
 		r.last = time.Time{}
 	}
@@ -52,7 +56,7 @@ func (r *desyncReserveRecovery) observe(now time.Time, candidate string, ok bool
 }
 
 func (r *desyncReserveRecovery) ready(now time.Time) bool {
-	return r.passed >= 3 && now.Sub(r.since) >= 3*time.Minute && !r.last.IsZero() && now.Sub(r.last) <= 90*time.Second
+	return r.passed >= 3 && now.Sub(r.since) >= 3*time.Minute && !r.last.IsZero() && now.Sub(r.last) <= desyncRecoveryGap
 }
 
 func desyncWait(ctx context.Context, delay time.Duration) bool {
@@ -158,14 +162,21 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 	if reserve {
 		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "profile", Candidate: "profile"})
 	}
+	undecided := 0
 	for ctx.Err() == nil {
 		if !reserve {
 			found, err := a.calibrateDesyncTCP(ctx, lease, network, endpoint, secret, service, route, noReserve)
 			if ctx.Err() != nil {
 				return
 			}
-			if noReserve && desyncInconclusive(err) {
-				// Nothing was learned: keep the selection, and look again soon.
+			if desyncInconclusive(err) || found.undecided {
+				undecided++
+			} else {
+				undecided = 0
+			}
+			if undecided > 0 && undecided <= desyncUndecidedMax || noReserve && desyncInconclusive(err) {
+				// Nothing was learned about the strategy in use: keep the
+				// selection, and look again soon.
 				a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "checking", Code: desyncErrorCode(err)})
 				if !desyncWait(ctx, desyncInconclusiveRetry) {
 					return
@@ -229,10 +240,8 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 			return
 		}
 		if recovery.observe(time.Now(), winner.ID, err == nil) {
-			if a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, winner.Name(route)) == nil {
-				saveDesyncSelection(network, service, winner.ID)
+			if a.restoreDesync(ctx, lease, network, endpoint, secret, service, route, winner) == nil {
 				reserve = false
-				a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: winner.ID, OK: true, Code: "desync_restored"})
 				continue
 			}
 		}
@@ -244,6 +253,18 @@ func (a *App) runDesyncTCPService(ctx context.Context, lease uint64, network, en
 		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: phase, Candidate: "profile", Code: desyncErrorCode(e)})
 		a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: "profile", OK: e == nil, Code: desyncErrorCode(e), DurationMS: p.DurationMS})
 	}
+}
+
+// restoreDesync moves service from its reserve to winner, which the search that
+// follows tests first.
+func (a *App) restoreDesync(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, winner desync.Candidate) error {
+	if err := a.applyDesyncCandidate(ctx, lease, endpoint, secret, route, winner.Name(route)); err != nil {
+		return err
+	}
+	saveDesyncSelection(network, service, winner.ID)
+	a.desyncCtl.resetTCP(lease, service)
+	a.desyncAttempt(lease, DesyncAutoAttempt{Service: service, Candidate: winner.ID, OK: true, Code: "desync_restored"})
+	return nil
 }
 
 // desyncNoStrategy is the no-reserve outcome of a failed TCP search: the
@@ -275,6 +296,11 @@ func (a *App) applyDesyncPartial(ctx context.Context, lease uint64, endpoint, se
 // anything (no network, the core reloading).
 var desyncInconclusiveRetry = 10 * time.Second
 
+// desyncUndecidedMax is how many searches in a row may end undecided (the core
+// reloading, the fake queue full) before the reserve, or what works in part, is
+// used.
+const desyncUndecidedMax = 3
+
 // The no-strategy retry backoff: 1 minute, doubling up to 30 (as for custom
 // domains). A variable so tests can shorten it.
 var desyncNoStrategyRetry = time.Minute
@@ -296,7 +322,10 @@ func desyncNoStrategyBackoff(retry int) time.Duration {
 // attempts are still recorded for diagnostics. Check again (RetryDesyncAuto)
 // restarts the session, which searches immediately.
 func (a *App) recoverDesyncNoStrategy(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, found desyncSearch) bool {
-	partial := found.passed
+	applied := "" // the strategy that works in part, if one is selected
+	if found.passed > 0 {
+		applied = found.partial.ID
+	}
 	for retry := 1; ; retry++ {
 		if !desyncWait(ctx, desyncNoStrategyBackoff(retry)) {
 			return false
@@ -310,14 +339,15 @@ func (a *App) recoverDesyncNoStrategy(ctx context.Context, lease uint64, network
 			continue
 		}
 		if err != nil {
+			progress, tested := next.progress[applied]
 			switch {
-			case next.passed > 0 && next.passed != partial:
+			case next.passed > 0 && (applied == "" || tested && progress < next.passed):
 				if a.applyDesyncPartial(ctx, lease, endpoint, secret, service, route, next) {
-					partial = next.passed
+					applied = next.partial.ID
 				}
-			case next.passed == 0 && partial > 0 && errors.Is(err, errDesyncExhausted):
+			case next.passed == 0 && applied != "" && errors.Is(err, errDesyncExhausted):
 				a.desyncNoStrategy(ctx, lease, endpoint, secret, service, route, err)
-				partial = 0
+				applied = ""
 			}
 			continue
 		}

@@ -140,7 +140,15 @@ func probeDesyncVideo(ctx context.Context, endpoint, secret, route, hello string
 	}
 	// Any answer will do: the certificate was verified. The core's own timeout
 	// has to end it, since only the core knows whether there was a connection.
-	_, err = desyncTransfer(ctx, endpoint, secret, route, "https://"+host+"/generate_204", hello, desyncProbeSpec{expected: "200-499", timeout: desyncVideoTimeout})
+	timeout := desyncVideoTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		// The caller's limit would hide whether there was a connection. With
+		// too little left to tell, it ends the probe.
+		if left := time.Until(deadline) - 250*time.Millisecond; left > desyncVideoTimeout/2 {
+			timeout = min(timeout, left)
+		}
+	}
+	_, err = desyncTransfer(ctx, endpoint, secret, route, "https://"+host+"/generate_204", hello, desyncProbeSpec{expected: "200-499", timeout: timeout})
 	var failed *desyncTransferError
 	if errors.As(err, &failed) && !failed.Connected {
 		err = nil
@@ -161,8 +169,14 @@ func desyncInconclusive(err error) bool {
 	if errors.Is(err, errDesyncCoreUnavailable) || errors.Is(err, context.Canceled) {
 		return true
 	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "unreachable network") || strings.Contains(s, "network is unreachable")
+	// The core joins the errors of the addresses it tried, one per line. That
+	// there is no route to an IPv6 one says nothing when an IPv4 one refused.
+	for line := range strings.Lines(strings.ToLower(err.Error())) {
+		if strings.TrimSpace(line) != "" && !strings.Contains(line, "unreachable network") && !strings.Contains(line, "network is unreachable") {
+			return false
+		}
+	}
+	return true
 }
 
 // Errors of a search that found no strategy.
@@ -184,8 +198,8 @@ const desyncBusyRetries = 2
 // chooseDesyncTCP returns the first candidate that passes every target in two
 // independent rounds, rather than rewarding a single warm connection or a
 // filtered site's error page. A probe that proves nothing about the strategy
-// is not held against it: a busy one is repeated and then skipped (not
-// recorded), an inconclusive one ends the search with its error.
+// is not held against it: a busy one is repeated and then skipped (recorded
+// with its busy error), an inconclusive one ends the search with its error.
 func chooseDesyncTCP(ctx context.Context, targets []string, candidates []desync.Candidate, probe func(context.Context, desync.Candidate, string) error, record func(desync.Candidate, int, error, time.Duration)) (desync.Candidate, error) {
 	skipped := false
 	for i, c := range candidates {
@@ -216,6 +230,7 @@ func chooseDesyncTCP(ctx context.Context, targets []string, candidates []desync.
 			return desync.Candidate{}, err
 		} else if desyncFakeBusy(err) {
 			skipped = true
+			record(c, i+1, err, time.Since(start))
 			continue
 		}
 		record(c, i+1, err, time.Since(start))

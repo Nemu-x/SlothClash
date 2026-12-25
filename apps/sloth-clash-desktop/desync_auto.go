@@ -403,6 +403,13 @@ type desyncSearch struct {
 	passed  int
 	// failure is why partial failed.
 	failure error
+	// browserOnly: all partial failed is a probe with a small ClientHello.
+	browserOnly bool
+	// progress is how far each tested candidate got, by ID.
+	progress map[string]int
+	// undecided: the strategy that worked last got no turn for its fake, so
+	// the failure of the search does not speak against it.
+	undecided bool
 }
 
 // findDesyncTCP searches for a strategy that passes every target of service. It
@@ -411,8 +418,10 @@ type desyncSearch struct {
 // and is tried again first. A search is one budget, or with whole as many as the
 // catalog needs, so that its failure means every candidate was tried.
 func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint, secret, service, route string, background, whole bool) (desyncSearch, error) {
-	var out desyncSearch
-	ordered := desync.Ordered(service, desyncCaps, desyncCachedSelection(network, service))
+	out := desyncSearch{progress: map[string]int{}}
+	cached := desyncCachedSelection(network, service)
+	ordered := desync.Ordered(service, desyncCaps, cached)
+	skipped := false
 	targets := desyncTargets(service)
 	if !background {
 		a.desyncCtl.setService(lease, service, DesyncAutoService{Phase: "testing", Total: len(ordered)})
@@ -433,12 +442,16 @@ func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint
 		startAt := a.desyncCtl.tcpStart(service, len(ordered))
 		candidates := append(append([]desync.Candidate{}, ordered[startAt:]...), ordered[:startAt]...)[:len(ordered)-tried]
 		progress := map[string]int{}
+		failedAt := map[string]string{}
 		counted := 0
 		trial, cancel := context.WithTimeout(ctx, desyncSearchBudget)
 		winner, err := chooseDesyncTCP(trial, targets, candidates, func(one context.Context, c desync.Candidate, target string) error {
 			_, e := probeDesyncOutbound(one, endpoint, secret, c.Name(route), target)
 			if e == nil && progress[c.ID] < len(targets) {
 				progress[c.ID]++
+			}
+			if e != nil {
+				failedAt[c.ID] = target
 			}
 			return e
 		}, func(c desync.Candidate, i int, e error, d time.Duration) {
@@ -447,8 +460,19 @@ func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint
 			}
 			counted++
 			tried++
-			if e != nil && progress[c.ID] > out.passed {
-				out.partial, out.passed, out.failure = c, progress[c.ID], e
+			if desyncFakeBusy(e) {
+				skipped = true
+				out.undecided = out.undecided || c.ID == cached
+				a.desyncCtl.advanceTCP(lease, service, startAt, i, len(ordered), false)
+				return
+			}
+			out.progress[c.ID] = progress[c.ID]
+			// One that failed a browser's probe in the second round got further
+			// through the list than one that fails the small hello in the first,
+			// and is still the worse one.
+			browserOnly := e != nil && strings.HasSuffix(failedAt[c.ID], desyncSmallHello)
+			if e != nil && (browserOnly && !out.browserOnly || browserOnly == out.browserOnly && progress[c.ID] > out.passed) {
+				out.partial, out.passed, out.failure, out.browserOnly = c, progress[c.ID], e, browserOnly
 			}
 			a.desyncCtl.advanceTCP(lease, service, startAt, i, len(ordered), e == nil)
 			if !background {
@@ -466,6 +490,9 @@ func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint
 			return fail(ctx.Err())
 		}
 		if !whole || !budgetOver || tried >= len(ordered) {
+			if skipped && !desyncInconclusive(err) {
+				err = errDesyncSkipped
+			}
 			if !desyncInconclusive(err) && a.acceptDesyncBrowserOnly(ctx, lease, endpoint, secret, service, route, ordered, &out) {
 				return out, nil
 			}
@@ -482,7 +509,11 @@ func (a *App) findDesyncTCP(ctx context.Context, lease uint64, network, endpoint
 // large ones, so the service works for them. Its first round was the search;
 // this is the second.
 func (a *App) acceptDesyncBrowserOnly(ctx context.Context, lease uint64, endpoint, secret, service, route string, ordered []desync.Candidate, out *desyncSearch) bool {
-	if out.passed < len(desyncBrowserTargets(service)) || desyncTCPCheck(ctx, endpoint, secret, service, out.partial.Name(route)) != nil {
+	if !out.browserOnly {
+		return false
+	}
+	if err := desyncTCPCheck(ctx, endpoint, secret, service, out.partial.Name(route)); err != nil {
+		out.undecided = out.undecided || desyncFakeBusy(err) || desyncInconclusive(err)
 		return false
 	}
 	out.winner = out.partial
@@ -715,6 +746,16 @@ func (a *App) runDesyncAutoSession(ctx context.Context, lease uint64, network, e
 func (a *App) GetDesyncDiagnosticReport() string {
 	status := a.GetDesyncStatus()
 	auto := a.GetDesyncAutoStatus()
+	// The key of a network is a plain digest of what identifies it, the router's
+	// link address included, which could be guessed. A copy leaves with this.
+	if auto.Network != "" {
+		auto.Network = desyncReportDigest(desyncReportKey(), auto.Network)
+	}
+	for i := range auto.Attempts {
+		if auto.Attempts[i].Network != "" {
+			auto.Attempts[i].Network = desyncReportDigest(desyncReportKey(), auto.Attempts[i].Network)
+		}
+	}
 	info := coreBuildInfoFromFS(a.bundle)
 	coreSHA := ""
 	if data, e := a.bundle.ReadFile(embeddedCoreBuildFile); e == nil {

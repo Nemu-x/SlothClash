@@ -237,6 +237,13 @@ proxies:
       tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
       type: desync
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-1a2b3c4d-s003d2d920f
+      reject-quic: true
+      split: 1,1+s,3+s,6+s,9+s,12+s,15+s,20+s,25+s,30+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       name: SLOTH-DESYNC-CUSTOM-6f708192-s30879a4293
       reject-quic: true
@@ -272,6 +279,7 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-1a2b3c4d-s63fc503aca
         - SLOTH-DESYNC-CUSTOM-1a2b3c4d-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-1a2b3c4d-s6519de7964
+        - SLOTH-DESYNC-CUSTOM-1a2b3c4d-s003d2d920f
         - DIRECT
         - PASS
       type: select

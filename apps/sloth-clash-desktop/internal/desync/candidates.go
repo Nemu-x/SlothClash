@@ -44,8 +44,8 @@ func Allowed(caps dlib.Capabilities) dlib.Capabilities {
 	return out
 }
 
-// Candidate is one strategy a route can use: a preset of the desync library's
-// catalog. ID is the catalog's stable ID (persisted in the winner cache);
+// Candidate is one strategy a route can use: a preset of tcpPresets or of the
+// library's UDP catalog. ID is the catalog's stable ID (persisted in the winner cache);
 // Name(route) is the generated outbound implementing it on route.
 type Candidate struct {
 	ID string
@@ -63,10 +63,46 @@ func (c Candidate) Name(route string) string { return route + "-" + c.ID }
 // the plain DIRECT member of its group, with no transform.
 const DirectID = "direct"
 
+// sniPieces loses the first byte at the first router and sends the server name
+// in small TCP segments after it, more of them than a filter holds back while
+// it waits for the missing one. Unlike the record splits it works whatever the
+// size of the ClientHello: those rely on the hello of a browser taking more
+// than one packet. Devised and measured in Nemu-x/ClashFest
+// (docs/desync-strategy-selection.md), with the same options and ID.
+var sniPieces = presets.Preset{
+	Name:        "disorder-sni-pieces",
+	Description: "split after byte 1 and in nine places around the server name, first piece sent with hop limit 1",
+	Options: dlib.Options{
+		Split: []dlib.Pos{
+			{Offset: 1},
+			{Offset: 1, FromSNI: true}, {Offset: 3, FromSNI: true}, {Offset: 6, FromSNI: true},
+			{Offset: 9, FromSNI: true}, {Offset: 12, FromSNI: true}, {Offset: 15, FromSNI: true},
+			{Offset: 20, FromSNI: true}, {Offset: 25, FromSNI: true}, {Offset: 30, FromSNI: true},
+		},
+		Disorder: true,
+	},
+	Needs: []presets.Feature{presets.FeatureDisorder},
+}
+
+// tcpPresets is the catalog of the library and sniPieces, unless the library
+// has it by now.
+func tcpPresets() []presets.Preset {
+	all := presets.TCP()
+	if _, ok := presets.ByID(sniPieces.ID()); ok {
+		return all
+	}
+	own := sniPieces
+	for _, p := range all {
+		own.Rank = max(own.Rank, p.Rank) // last where it is no lead
+	}
+	return append(all, own)
+}
+
 // youtubeLeads are tried first for YouTube when nothing is cached. On the
-// network measured 2026-12-25 only the first of them passed YouTube's video
-// servers inside the provider's network.
-var youtubeLeads = []string{"tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}
+// network measured 2026-12-25 only the first two of them passed YouTube's
+// video servers inside the provider's network, and only the first did with a
+// ClientHello of 205 bytes.
+var youtubeLeads = []string{"disorder-sni-pieces", "tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}
 
 // discordLeads are tried first for Discord. Some networks pass its handshake
 // with a record split and then freeze the connection after the first kilobytes
@@ -101,7 +137,7 @@ func Candidates(service string, caps dlib.Capabilities) []Candidate {
 		}
 		return out
 	}
-	usable, _ := presets.Filter(presets.TCP(), caps)
+	usable, _ := presets.Filter(tcpPresets(), caps)
 	for _, p := range presets.Ranked(usable) {
 		o := p.Options
 		if !o.Enabled() || !tcpExpressible(o) {
@@ -342,7 +378,7 @@ func cachedID(id string) string {
 	if mapped, ok := legacyIDs[id]; ok {
 		return mapped
 	}
-	if _, ok := presets.ByID(id); ok {
+	if _, ok := presets.ByID(id); ok || id == sniPieces.ID() {
 		return id
 	}
 	return ""

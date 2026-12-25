@@ -67,8 +67,9 @@ func TestDesyncOverlayYAMLPerOS(t *testing.T) {
 				}
 				counts[g["name"].(string)] = len(g["proxies"].([]string))
 			}
-			if counts[desync.YouTubeRoute] != tc.tcp+1 || counts[desync.DiscordRoute] != tc.tcp+1 ||
-				counts[desync.CustomRoute("aa11")] != tc.tcp+2 || counts[desync.DiscordUDPRoute] != 4+1 {
+			// The catalog's, the app's own preset, and PASS (DIRECT too for a site).
+			if counts[desync.YouTubeRoute] != tc.tcp+1+1 || counts[desync.DiscordRoute] != tc.tcp+1+1 ||
+				counts[desync.CustomRoute("aa11")] != tc.tcp+1+2 || counts[desync.DiscordUDPRoute] != 4+1 {
 				t.Fatalf("group sizes %v", counts)
 			}
 		})

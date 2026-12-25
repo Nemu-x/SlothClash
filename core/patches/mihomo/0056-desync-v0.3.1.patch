@@ -210,6 +210,20 @@ index e2ffe0ff..c5766972 100644
  func (c *desyncConn) Write(p []byte) (int, error) {
  	n, err := c.Conn.Write(p)
  	if c.lastFakeTTL != nil && len(p) > 0 && !c.reported.Load() {
+diff --git a/adapter/outbound/desync_test.go b/adapter/outbound/desync_test.go
+index 327cd926..34d84061 100644
+--- a/adapter/outbound/desync_test.go
++++ b/adapter/outbound/desync_test.go
+@@ -160,6 +160,9 @@ func tlsServer(t *testing.T) (net.Listener, <-chan helloResult) {
+ 			}
+ 		}
+ 		done <- helloResult{wire, joined, records, err}
++		// The client closes first: Windows resets a connection closed with an
++		// unread urgent byte, and the reset can overtake the answer.
++		_, _ = io.Copy(io.Discard, c)
+ 	}()
+ 	return ln, done
+ }
 diff --git a/adapter/outboundgroup/busy_test.go b/adapter/outboundgroup/busy_test.go
 new file mode 100644
 index 00000000..857894c3

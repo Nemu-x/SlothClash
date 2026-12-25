@@ -1,0 +1,337 @@
+SlothClash core patch 0055: the transfer test can send a browser's ClientHello.
+
+GET /proxies/{name}/transfer (0025, engine adapter.Transfer of 0049) sent the
+ClientHello of Go's TLS stack: the server name always near its start. Chrome
+shuffles its extensions, so in every second connection the server name is in
+the second TCP segment, where filters that reassemble the stream still find
+it. A record split chosen with the old test opened a page once in a while and
+no video at all.
+
+  fingerprint=NAME  sends the hello client-fingerprint NAME sends, shuffled
+                    anew for each test. The certificate is verified as before,
+                    HTTP/2 and HTTP/1.1 are offered as before.
+  capture=N         (up to 1024) returns the first N bytes of the body as
+                    "body", for a service whose answer names the next host to
+                    test.
+
+A failed test also says "connected": whether the outbound had a connection, so
+an address that does not answer is told from a connection that broke later.
+
+Without the two parameters, and for the health checks of 0049, nothing
+else changes. adapter.Transfer keeps its signature.
+
+Tests: hub/route/proxy_transfer_test.go.
+
+diff --git a/adapter/transfer.go b/adapter/transfer.go
+index be9d9d6d..697f2523 100644
+--- a/adapter/transfer.go
++++ b/adapter/transfer.go
+@@ -28,10 +28,12 @@ import (
+ 
+ 	"github.com/metacubex/mihomo/common/utils"
+ 	"github.com/metacubex/mihomo/component/ca"
++	tlsC "github.com/metacubex/mihomo/component/tls"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ 
+ 	"github.com/metacubex/http"
++	"github.com/metacubex/tls"
+ )
+ 
+ const (
+@@ -60,11 +62,15 @@ var (
+ // TransferResult describes a transfer; Bytes is set for a failed one too.
+ // Delay is comparable to the delay test's: the time until the response headers.
+ type TransferResult struct {
+-	Delay    int64  `json:"delay"`   // ms until the response headers
+-	Elapsed  int64  `json:"elapsed"` // ms until the body was read
+-	Bytes    int64  `json:"bytes"`
+-	Status   int    `json:"status"`
+-	Protocol string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
++	Body string `json:"body,omitempty"` // the start of the body, with TransferOptions.Capture
++	// Connected tells a server that could not be reached from a connection that
++	// failed later: set once the outbound returned one, also for a failed test.
++	Connected bool   `json:"-"`
++	Delay     int64  `json:"delay"`   // ms until the response headers
++	Elapsed   int64  `json:"elapsed"` // ms until the body was read
++	Bytes     int64  `json:"bytes"`
++	Status    int    `json:"status"`
++	Protocol  string `json:"protocol"` // "HTTP/2.0" or "HTTP/1.1"
+ }
+ 
+ // TransferCheckURL returns the health check URL that carries minBytes and stall
+@@ -182,10 +188,40 @@ func (c transferCheck) run(ctx context.Context, p C.ProxyAdapter, expected utils
+ 	return delay, err == nil, err
+ }
+ 
+-// Transfer runs one transfer test through p. The certificate is verified
+-// against the system roots for the URL's host, redirects are not followed.
++// TransferOptions are the parameters of one transfer test.
++type TransferOptions struct {
++	Expected           utils.IntRanges[uint16]
++	MinBytes, MaxBytes int64
++	Stall              time.Duration
++	// Fingerprint names the ClientHello to send (as client-fingerprint does);
++	// "" is Go's own (patch 0055).
++	Fingerprint string
++	// Capture is how many bytes of the body to return (patch 0055).
++	Capture int
++}
++
++// TransferMaxCapture bounds TransferOptions.Capture.
++const TransferMaxCapture = 1024
++
++// Transfer runs one transfer test through p with Go's own ClientHello.
+ func Transfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected utils.IntRanges[uint16], minBytes, maxBytes int64, stall time.Duration) (TransferResult, error) {
+-	var out TransferResult
++	return TransferWith(ctx, p, target, TransferOptions{Expected: expected, MinBytes: minBytes, MaxBytes: maxBytes, Stall: stall})
++}
++
++// browserConn gives the HTTP transport the connection state in the type it
++// reads the negotiated protocol from.
++type browserConn struct{ *tlsC.UConn }
++
++func (c browserConn) ConnectionState() tls.ConnectionState {
++	return tlsC.GetTLSConnectionState(c.UConn)
++}
++
++// TransferWith runs one transfer test through p. The certificate is verified
++// against the system roots for the URL's host, redirects are not followed.
++func TransferWith(ctx context.Context, p C.ProxyAdapter, target *url.URL, opts TransferOptions) (out TransferResult, err error) {
++	var connected atomic.Bool
++	defer func() { out.Connected = connected.Load() }()
++	expected, minBytes, maxBytes, stall := opts.Expected, opts.MinBytes, opts.MaxBytes, opts.Stall
+ 	port := target.Port()
+ 	if port == "" {
+ 		port = "443"
+@@ -201,7 +237,11 @@ func Transfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected u
+ 	transport := &http.Transport{
+ 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+ 			m := metadata
+-			return p.DialContext(ctx, &m)
++			conn, err := p.DialContext(ctx, &m)
++			if err == nil {
++				connected.Store(true)
++			}
++			return conn, err
+ 		},
+ 		TLSClientConfig:     tlsConfig,
+ 		ForceAttemptHTTP2:   true, // ALPN h2, http/1.1
+@@ -209,6 +249,29 @@ func Transfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected u
+ 		DisableCompression:  true, // count the bytes the network carried
+ 		TLSHandshakeTimeout: 10 * time.Second,
+ 	}
++	if opts.Fingerprint != "" {
++		fingerprint, ok := tlsC.GetFingerprint(opts.Fingerprint)
++		if !ok {
++			return out, fmt.Errorf("unknown fingerprint %q", opts.Fingerprint)
++		}
++		transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
++			conn, err := transport.DialContext(ctx, network, addr)
++			if err != nil {
++				return nil, err
++			}
++			config := tlsC.UConfig(tlsConfig)
++			config.ServerName = target.Hostname()
++			config.NextProtos = []string{"h2", "http/1.1"}
++			client := tlsC.UClient(conn, config, fingerprint)
++			ctx, cancel := context.WithTimeout(ctx, transport.TLSHandshakeTimeout)
++			defer cancel()
++			if err = client.HandshakeContext(ctx); err != nil {
++				_ = conn.Close()
++				return nil, err
++			}
++			return browserConn{client}, nil
++		}
++	}
+ 	defer transport.CloseIdleConnections()
+ 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+ 
+@@ -244,6 +307,12 @@ func Transfer(ctx context.Context, p C.ProxyAdapter, target *url.URL, expected u
+ 		}
+ 		n, readErr := resp.Body.Read(chunk)
+ 		if n > 0 {
++			if rest := opts.Capture - len(out.Body); rest > 0 {
++				if rest > n {
++					rest = n
++				}
++				out.Body += string(chunk[:rest])
++			}
+ 			out.Bytes += int64(n)
+ 			watchdog.Reset(stall)
+ 		}
+diff --git a/hub/route/proxy_transfer.go b/hub/route/proxy_transfer.go
+index 0eea50c2..7eaab37a 100644
+--- a/hub/route/proxy_transfer.go
++++ b/hub/route/proxy_transfer.go
+@@ -32,6 +32,7 @@ import (
+ 	"github.com/metacubex/http"
+ 	"github.com/metacubex/mihomo/adapter"
+ 	"github.com/metacubex/mihomo/common/utils"
++	tlsC "github.com/metacubex/mihomo/component/tls"
+ 	C "github.com/metacubex/mihomo/constant"
+ 	"github.com/metacubex/mihomo/log"
+ )
+@@ -96,11 +97,30 @@ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 	}
+ 
++	// SlothClash 0055: the ClientHello of a browser, and the start of the body.
++	fingerprint := query.Get("fingerprint")
++	if fingerprint != "" {
++		if _, ok := tlsC.GetFingerprint(fingerprint); !ok {
++			bad("unknown fingerprint")
++			return
++		}
++	}
++	var capture int
++	if v := query.Get("capture"); v != "" {
++		if capture, err = strconv.Atoi(v); err != nil || capture < 0 || capture > adapter.TransferMaxCapture {
++			bad("capture must be 0-%d", adapter.TransferMaxCapture)
++			return
++		}
++	}
++
+ 	proxy := r.Context().Value(CtxKeyProxy).(C.Proxy)
+ 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+ 	defer cancel()
+ 
+-	out, err := adapter.Transfer(ctx, proxy, target, expected, minBytes, maxBytes, stall)
++	out, err := adapter.TransferWith(ctx, proxy, target, adapter.TransferOptions{
++		Expected: expected, MinBytes: minBytes, MaxBytes: maxBytes, Stall: stall,
++		Fingerprint: fingerprint, Capture: capture,
++	})
+ 	if err == nil {
+ 		render.JSON(w, r, out)
+ 		return
+@@ -111,5 +131,5 @@ func getProxyTransfer(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	log.Warnln("Transfer test for %s failed: %s", proxy.Name(), message)
+ 	render.Status(r, status)
+-	render.JSON(w, r, render.M{"message": message, "bytes": out.Bytes})
++	render.JSON(w, r, render.M{"message": message, "bytes": out.Bytes, "connected": out.Connected})
+ }
+diff --git a/hub/route/proxy_transfer_test.go b/hub/route/proxy_transfer_test.go
+index 001b2e48..724bc690 100644
+--- a/hub/route/proxy_transfer_test.go
++++ b/hub/route/proxy_transfer_test.go
+@@ -1,6 +1,7 @@
+ package route
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"crypto/ecdsa"
+ 	"crypto/elliptic"
+@@ -171,6 +172,9 @@ func TestProxyTransferValidatesQuery(t *testing.T) {
+ 		transferQuery("stall", "50"),
+ 		transferQuery("stall", "6000"),
+ 		transferQuery("expected", "x"),
++		transferQuery("fingerprint", "netscape"),
++		transferQuery("capture", "-1"),
++		transferQuery("capture", "1025"),
+ 	} {
+ 		if code, body := callTransfer(t, proxy, q); code != 400 {
+ 			t.Errorf("%s: HTTP %d %v", q, code, body)
+@@ -206,3 +210,101 @@ func TestProxyTransferNamesABusyFake(t *testing.T) {
+ 		t.Fatalf("HTTP %d %v", code, body)
+ 	}
+ }
++
++// helloProxy keeps the first write of every connection, the ClientHello.
++type helloProxy struct {
++	*reserveTestProxy
++	hellos [][]byte
++}
++
++type helloConn struct {
++	C.Conn
++	p    *helloProxy
++	seen bool
++}
++
++func (c *helloConn) Write(b []byte) (int, error) {
++	if !c.seen {
++		c.seen = true
++		c.p.hellos = append(c.p.hellos, append([]byte(nil), b...))
++	}
++	return c.Conn.Write(b)
++}
++
++func (p *helloProxy) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
++	c, err := p.reserveTestProxy.DialContext(ctx, m)
++	if err != nil {
++		return nil, err
++	}
++	return &helloConn{Conn: c, p: p}, nil
++}
++
++// A filter treats the hello of a browser differently from Go's: a browser that
++// shuffles its extensions moves the server name anywhere in it, also into the
++// second TCP segment (patch 0055).
++func TestProxyTransferSendsABrowserHello(t *testing.T) {
++	server, done := transferServer(t, 200, 72<<10, 0)
++	defer done()
++	proxy := &helloProxy{reserveTestProxy: server}
++	offsets := map[int]bool{}
++	for i := 0; i < 12; i++ {
++		code, body := callTransfer(t, proxy, transferQuery("fingerprint", "chrome155", "min-bytes", "32768", "max-bytes", "32768"))
++		if code != 200 || body["bytes"] != float64(32768) || body["protocol"] != "HTTP/2.0" {
++			t.Fatalf("HTTP %d %v", code, body)
++		}
++		hello := proxy.hellos[i]
++		// GREASE is the first cipher suite of Chrome's hello and absent in Go's.
++		if len(hello) < 1500 || hello[76+2]&0x0f != 0x0a || hello[76+2] != hello[76+3] {
++			t.Fatalf("not a Chrome hello: %d bytes % x", len(hello), hello[:90])
++		}
++		offsets[bytes.Index(hello, []byte("discord.com"))] = true
++	}
++	if offsets[-1] || len(offsets) < 3 {
++		t.Fatalf("the extensions are not shuffled per test: %v", offsets)
++	}
++}
++
++func TestProxyTransferBrowserHelloStillVerifies(t *testing.T) {
++	proxy, done := transferServer(t, 200, 1<<10, 0)
++	defer done()
++	code, body := callTransfer(t, proxy, transferQuery("fingerprint", "chrome155", "url", "https://example.com/"))
++	if message, _ := body["message"].(string); code != 503 || !strings.Contains(message, "certificate") {
++		t.Fatalf("a certificate for another host passed: HTTP %d %v", code, body)
++	}
++}
++
++func TestProxyTransferBrowserHelloReportsAFreeze(t *testing.T) {
++	proxy, done := transferServer(t, 200, 72<<10, 16<<10)
++	defer done()
++	code, body := callTransfer(t, proxy, transferQuery("fingerprint", "chrome155", "min-bytes", "32768", "stall", "300"))
++	if code != 503 || body["bytes"] != float64(16<<10) || !strings.Contains(body["message"].(string), "stalled after 16384 bytes") {
++		t.Fatalf("HTTP %d %v", code, body)
++	}
++}
++
++func TestProxyTransferCapturesTheStartOfTheBody(t *testing.T) {
++	proxy, done := transferServer(t, 200, 40<<10, 0)
++	defer done()
++	code, body := callTransfer(t, proxy, transferQuery("capture", "300"))
++	if text, _ := body["body"].(string); code != 200 || text != strings.Repeat("x", 300) || body["bytes"] != float64(40<<10) {
++		t.Fatalf("HTTP %d %v", code, body)
++	}
++	if _, body = callTransfer(t, proxy, transferQuery()); body["body"] != nil {
++		t.Fatalf("a body nobody asked for: %v", body["body"])
++	}
++}
++
++// An address nothing answers at says nothing about a desync strategy, a
++// connection that breaks after it was made does.
++func TestProxyTransferTellsUnreachableFromBroken(t *testing.T) {
++	broken, done := transferServer(t, 200, 72<<10, 16<<10)
++	defer done()
++	code, body := callTransfer(t, broken, transferQuery("stall", "300"))
++	if code != 503 || body["connected"] != true {
++		t.Fatalf("broken transfer: HTTP %d %v", code, body)
++	}
++	nobody := &reserveTestProxy{name: "SLOTH-DESYNC-DISCORD", kind: C.Direct, address: "127.0.0.1:1"}
++	if code, body = callTransfer(t, nobody, transferQuery("timeout", "3000")); code == 200 || body["connected"] != false {
++		t.Fatalf("no server: HTTP %d %v", code, body)
++	}
++}

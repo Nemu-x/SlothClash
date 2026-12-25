@@ -856,6 +856,7 @@
       "queued": "Waiting for a check",
       "not_needed": "Not blocked · Desync not needed",
       "unavailable": "Desync can't unblock this site",
+      "limited": "Works partly · looking for a better strategy",
       "no_strategy": "No working strategy · connecting directly, retrying automatically",
       "failed_direct": "Desync unavailable · retrying automatically",
       "fixed": "Default strategy · apps aren’t tested",

@@ -61,6 +61,20 @@ proxies:
       server: s.example.com
       type: ss
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-YOUTUBE-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       name: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
       reject-quic: true
@@ -264,6 +278,12 @@ proxies:
       type: desync
     - _sloth-desync-managed: true
       dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-fb01fb01-s9b0f45579d
+      reject-quic: true
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
+      dns-fallback: true
       name: SLOTH-DESYNC-CUSTOM-fb01fb01-se00f908f95
       reject-quic: true
       split: "1"
@@ -341,6 +361,14 @@ proxies:
       split: 1+s
       type: desync
     - _sloth-desync-managed: true
+      disorder: true
+      dns-fallback: true
+      name: SLOTH-DESYNC-CUSTOM-fb01fb01-s6519de7964
+      reject-quic: true
+      split: "1"
+      tlsrec: 6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s
+      type: desync
+    - _sloth-desync-managed: true
       dns-fallback: true
       fake:
         prefix: -1
@@ -401,10 +429,12 @@ proxy-groups:
         - DIRECT
       type: select
     - _sloth-desync-managed: true
-      default-selected: SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
+      default-selected: SLOTH-DESYNC-YOUTUBE-s6519de7964
       hidden: true
       name: SLOTH-DESYNC-YOUTUBE
       proxies:
+        - SLOTH-DESYNC-YOUTUBE-s6519de7964
+        - SLOTH-DESYNC-YOUTUBE-s9b0f45579d
         - SLOTH-DESYNC-YOUTUBE-s15f5cfcd23
         - SLOTH-DESYNC-YOUTUBE-s30879a4293
         - SLOTH-DESYNC-YOUTUBE-s1855283037
@@ -439,6 +469,7 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s1855283037
         - SLOTH-DESYNC-CUSTOM-fb01fb01-sf0976f29b4
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s554e5bf206
+        - SLOTH-DESYNC-CUSTOM-fb01fb01-s9b0f45579d
         - SLOTH-DESYNC-CUSTOM-fb01fb01-se00f908f95
         - SLOTH-DESYNC-CUSTOM-fb01fb01-saac5e9ce30
         - SLOTH-DESYNC-CUSTOM-fb01fb01-se37a819919
@@ -450,6 +481,7 @@ proxy-groups:
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s13ab09bb4d
         - SLOTH-DESYNC-CUSTOM-fb01fb01-scacee1fcd5
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s4797c0aa21
+        - SLOTH-DESYNC-CUSTOM-fb01fb01-s6519de7964
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s9e8b15049f
         - SLOTH-DESYNC-CUSTOM-fb01fb01-s62607cf66f
         - SLOTH-DESYNC-CUSTOM-fb01fb01-sbdf889895a
@@ -490,6 +522,14 @@ rules:
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubei.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
     - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube.googleapis.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
-    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,ggpht.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt3.googleusercontent.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtube-nocookie.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,youtubekids.com)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
+    - AND,((NETWORK,tcp),(DOMAIN-SUFFIX,yt.be)),SLOTH-DESYNC-YOUTUBE
     - MATCH,PROXY

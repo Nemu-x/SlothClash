@@ -19,6 +19,9 @@ func applyAutomaticDesyncOverlay(m map[string]any, s DesyncSettings, cache []des
 	// Also removes r1-r4 generated entries when migrating or disabling.
 	managedRules := map[string]bool{}
 	managedRules["AND,((NETWORK,udp),(PROCESS-NAME,Discord.exe)),"+desync.DiscordUDPRoute] = true // r3-r5 migration
+	for _, r := range desync.Rules([]string{"yt3.ggpht.com"}, desync.YouTubeRoute) {              // before ggpht.com
+		managedRules[r] = true
+	}
 	for _, r := range append(desync.Rules(desync.YouTubeDomains, desync.YouTubeRoute), desync.Rules(desync.DiscordDomains, desync.DiscordRoute)...) {
 		managedRules[r] = true
 		if strings.Contains(r, "DST-PORT,443") {

@@ -77,7 +77,7 @@ func TestDesyncOverlaySurvivesUserScript(t *testing.T) {
 
 func TestDesyncDiagnosticUsesExplicitNamedOutbound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/proxies/"+desync.DiscordRoute+"/delay" || r.URL.Query().Get("url") != "https://discord.com/api/v10/gateway" || r.Header.Get("Authorization") != "Bearer local-secret" || r.URL.Query().Get("expected") != "200-299" {
+		if r.URL.Path != "/proxies/"+desync.DiscordRoute+"/delay" || r.URL.Query().Get("url") != "https://discord.com/api/v10/gateway" || r.Header.Get("Authorization") != "Bearer local-secret" || r.URL.Query().Get("expected") != "200" {
 			t.Errorf("unexpected probe: %s %v", r.URL, r.Header)
 		}
 		_, _ = w.Write([]byte(`{"delay":12}`))

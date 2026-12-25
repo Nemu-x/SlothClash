@@ -112,6 +112,7 @@ export const FEATURE_ORDER = [
   'failed-connections',
   'transfer-check',
   'provider-fallback',
+  'transfer-hello',
 ]
 
 /** The feature tokens of the manifest's series, in FEATURE_ORDER. */

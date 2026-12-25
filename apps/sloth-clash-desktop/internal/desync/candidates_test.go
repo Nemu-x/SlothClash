@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func presetNames(cs []desync.Candidate) []string {
 
 func presetID(t *testing.T, name string) string {
 	t.Helper()
-	for _, p := range presets.TCP() {
+	for _, p := range desync.TCPPresets() {
 		if p.Name == name {
 			return p.ID()
 		}
@@ -50,7 +51,7 @@ func presetID(t *testing.T, name string) string {
 var fakeTCP = []string{"fake-ttl3", "fake-ttl5", "fake-ttl8", "fake-ttl5-sni", "split-1s-fake-ttl5", "disorder-1-fake-ttl5"}
 
 // The candidates are the catalog's, ranked, without the baseline and without
-// the presets the OS cannot run; YouTube leads with its proven default.
+// the presets the OS cannot run; YouTube leads with the measured ones.
 func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 	for _, tc := range []struct {
 		os      string
@@ -61,26 +62,38 @@ func TestCandidatesFollowCatalogPerOS(t *testing.T) {
 		{"linux", desynctest.Linux(), nil},
 		{"darwin", desynctest.Darwin(), append([]string{"split-1s-wait-sent"}, fakeTCP...)},
 	} {
-		usable, _ := presets.Filter(presets.TCP(), tc.caps)
+		usable, _ := presets.Filter(desync.TCPPresets(), tc.caps)
 		var want []string
 		for _, p := range presets.Ranked(usable) {
 			if p.Name != presets.BaselineName {
 				want = append(want, p.Name)
 			}
 		}
-		discord := desync.Candidates("discord", tc.caps)
-		if got := presetNames(discord); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s discord = %v, want %v", tc.os, got, want)
+		// Discord: a record split, then the decoys that carry its data where a
+		// split does not, then the catalog order.
+		var leads, rest []string
+		for _, name := range []string{"tlsrec-1s", "fake-ttl5", "fake-ttl3"} {
+			if slices.Contains(want, name) {
+				leads = append(leads, name)
+			}
+		}
+		for _, name := range want {
+			if !slices.Contains(leads, name) {
+				rest = append(rest, name)
+			}
+		}
+		if got := presetNames(desync.Candidates("discord", tc.caps)); !reflect.DeepEqual(got, append(leads, rest...)) {
+			t.Fatalf("%s discord = %v, want %v", tc.os, got, append(leads, rest...))
 		}
 		if got := presetNames(desync.Candidates("custom", tc.caps)); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s custom = %v", tc.os, got)
 		}
 		youtube := presetNames(desync.Candidates("youtube", tc.caps))
-		if youtube[0] != "tlsrec-3s" || len(youtube) != len(want) {
+		if !slices.Equal(youtube[:3], []string{"tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}) || len(youtube) != len(want) {
 			t.Fatalf("%s youtube = %v", tc.os, youtube)
 		}
-		if len(want)+len(tc.missing) != 22 {
-			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 22 transformations", tc.os, len(want), len(tc.missing))
+		if len(want)+len(tc.missing) != 24 {
+			t.Fatalf("%s: %d TCP candidates, %d skipped; the catalog has 22 transformations and the app 2", tc.os, len(want), len(tc.missing))
 		}
 		for _, name := range tc.missing {
 			for _, have := range want {
@@ -144,7 +157,7 @@ func TestCachedSelectionMapsLegacyIDsAndDropsTheRest(t *testing.T) {
 	if desync.CachedSelection(cache, "other", "youtube") != "" {
 		t.Fatal("winner crossed networks")
 	}
-	cache[0].Updated = now - 86401
+	cache[0].Updated = now - int64(desync.CacheLifetime/time.Second) - 1
 	if desync.CachedSelection(cache, "n", "youtube") != "" {
 		t.Fatal("expired winner used")
 	}
@@ -183,7 +196,7 @@ func TestProxyIsDesyncOutbound(t *testing.T) {
 		}
 	}
 	yt := desync.Candidates("youtube", caps)[0].Proxy("SLOTH-DESYNC-YOUTUBE")
-	if fmt.Sprint(yt) != fmt.Sprintf("map[%s:true dns-fallback:true name:SLOTH-DESYNC-YOUTUBE-%s reject-quic:true tlsrec:3+s type:desync]", desync.ManagedKey, presetID(t, "tlsrec-3s")) {
+	if fmt.Sprint(yt) != fmt.Sprintf("map[%s:true disorder:true dns-fallback:true name:SLOTH-DESYNC-YOUTUBE-%s reject-quic:true split:1 tlsrec:6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s type:desync]", desync.ManagedKey, presetID(t, "tlsrec-dense-disorder-1")) {
 		t.Fatalf("youtube lead = %v", yt)
 	}
 }
@@ -297,5 +310,70 @@ func TestProxyWritesRecordVersionAndHold(t *testing.T) {
 	p := c.Proxy("R")
 	if p["record-version"] != "0x0304" || p["fake"].(map[string]any)["hold"] != 35 {
 		t.Fatalf("got %v", p)
+	}
+}
+
+// Every option the library has is either written into the generated outbound or
+// makes the candidate inexpressible (Counters is no option of a strategy): a new one must not be dropped in silence.
+func TestEveryLibraryOptionIsHandled(t *testing.T) {
+	fields := func(v any) (names []string) {
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			if typ.Field(i).IsExported() {
+				names = append(names, typ.Field(i).Name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	for _, c := range []struct {
+		value any
+		known []string
+	}{
+		{dlib.Options{}, []string{"ClientHello", "Disorder", "Fake", "OOB", "Random", "RecordVersion", "Split", "SplitDelay", "SplitWait", "SplitWaitTimeout", "TLSRec"}},
+		{dlib.FakeOptions{}, []string{"AutoTTL", "FromOriginal", "Hold", "Offset", "Payload", "Prefix", "Randomize", "SNI", "TTL", "Timeout"}},
+		{dlib.UDPOptions{}, []string{"Counters", "Packets", "Payload", "QUICOnly", "Repeats", "SNI", "TTL", "Template"}},
+	} {
+		if got := fields(c.value); !reflect.DeepEqual(got, c.known) {
+			t.Errorf("%T has fields %v, handled are %v: extend addTCPOptions/udpOptions", c.value, got, c.known)
+		}
+	}
+}
+
+// The app's own strategies have IDs of their own (a winner is cached by ID),
+// survive the cache, and cut a blocked name wherever it ends. Every cut the
+// catalog makes leaves the end of "www.youtube.com" in one piece.
+func TestOwnStrategies(t *testing.T) {
+	seen := map[string]string{}
+	for _, p := range desync.TCPPresets() {
+		if other, dup := seen[p.ID()]; dup {
+			t.Errorf("%s and %s share an ID", p.Name, other)
+		}
+		seen[p.ID()] = p.Name
+	}
+	id := presetID(t, "tlsrec-dense-disorder-1")
+	cache := []desync.CacheEntry{{Network: "n", YouTube: id, Updated: time.Now().Unix()}}
+	if got := desync.CachedSelection(cache, "n", "youtube"); got != id {
+		t.Fatalf("cached %q, want %q", got, id)
+	}
+	c := desync.Ordered("youtube", desynctest.Windows(), id)[0]
+	proxy := c.Proxy(desync.YouTubeRoute)
+	if proxy["tlsrec"] != "6+s,12+s,18+s,24+s,30+s,36+s,42+s,48+s,54+s,60+s" || proxy["split"] != "1" || proxy["disorder"] != true {
+		t.Fatalf("outbound %v", proxy)
+	}
+	for _, host := range []struct{ name, blocked string }{
+		{"www.youtube.com", "youtube.com"},
+		{"redirector.googlevideo.com", "googlevideo.com"},
+		{"rr1---sn-4g5lznez.googlevideo.com", "googlevideo.com"},
+		{"rr12---sn-xm5h2axoxu-5cj6.googlevideo.com", "googlevideo.com"},
+		{"gateway.discord.gg", "discord.gg"},
+	} {
+		start, cut := strings.Index(host.name, host.blocked), false
+		for _, at := range c.TCP.TLSRec {
+			cut = cut || at.FromSNI && at.Offset > start && at.Offset < start+len(host.blocked)
+		}
+		if !cut {
+			t.Errorf("%s keeps %s in one record", host.name, host.blocked)
+		}
 	}
 }

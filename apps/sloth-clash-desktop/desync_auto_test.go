@@ -27,10 +27,11 @@ func TestDesyncTCPNeedsAllTargetsAndTwoRounds(t *testing.T) {
 		}
 		return nil
 	}, func(_ desync.Candidate, _ int, _ error, _ time.Duration) { records++ })
-	if err != nil || winner.ID != "second" || calls["first"] != 2 || calls["second"] != 6 || calls["unused"] != 0 || records != 2 {
+	if err != nil || winner.ID != "second" || calls["first"] != 4 || calls["second"] != 8 || calls["unused"] != 0 || records != 2 {
 		t.Fatalf("selection: %s %v %v", winner.ID, err, calls)
 	}
 }
+
 // What the core answers when a fake got no transmit slot: the library's text,
 // with a deadline in it that must not read as a timeout of the site.
 var errDesyncBusyProbe = fmt.Errorf(`core probe: HTTP 503: Get "https://www.youtube.com/": %w: no TransmitFile slot within 3s: i/o timeout`, dlib.ErrFakeBusy)
@@ -52,7 +53,7 @@ func TestDesyncBusyFakeIsRetriedNotBlamed(t *testing.T) {
 			}
 			return nil
 		}, func(desync.Candidate, int, error, time.Duration) {})
-		if err != nil || winner.ID != want || calls > 4 {
+		if err != nil || winner.ID != want || calls > 5 {
 			t.Errorf("busy %d times: winner %q after %d calls, %v", busy, winner.ID, calls, err)
 		}
 	}
@@ -177,7 +178,7 @@ func TestDesyncCacheIsNetworkScopedExpiresAndIsBounded(t *testing.T) {
 	}
 	prefsMu.Lock()
 	entries := append([]DesyncNetworkCache(nil), prefsCurrent.DesyncCache...)
-	entries[len(entries)-1].Updated = time.Now().Add(-25 * time.Hour).Unix()
+	entries[len(entries)-1].Updated = time.Now().Add(-desync.CacheLifetime - time.Hour).Unix()
 	prefsCurrent.DesyncCache = entries
 	prefsMu.Unlock()
 	if desyncCachedSelection("network-7", "voice") != "" {
@@ -231,8 +232,8 @@ func TestDesyncCalibrationAppliesOnlyVerifiedCandidateAndCachesIt(t *testing.T) 
 	network := desyncNetworkKey()
 	a.desyncCtl.epoch = 1
 	a.desyncCtl.status.Network = network
-	err := a.calibrateDesyncTCP(context.Background(), 1, network, a.core.listen, "", "discord", desync.DiscordRoute)
-	if err != nil || selected != desync.DiscordRoute+"-"+candID("discord", 1) || checks != 7 || desyncCachedSelection(network, "discord") != candID("discord", 1) {
+	_, err := a.calibrateDesyncTCP(context.Background(), 1, network, a.core.listen, "", "discord", desync.DiscordRoute, false)
+	if err != nil || selected != desync.DiscordRoute+"-"+candID("discord", 1) || checks != 9 || desyncCachedSelection(network, "discord") != candID("discord", 1) {
 		t.Fatalf("calibration not applied: %q checks=%d err=%v", selected, checks, err)
 	}
 	status := a.GetDesyncAutoStatus()
@@ -289,17 +290,17 @@ func TestDesyncCalibrationResumesAfterInterruptedBudget(t *testing.T) {
 	a.desyncCtl.epoch = 1
 	network := desyncNetworkKey()
 	a.desyncCtl.status.Network = network
-	if err := a.calibrateDesyncTCP(firstCtx, 1, network, a.core.listen, "", "discord", desync.DiscordRoute); err == nil {
+	if _, err := a.calibrateDesyncTCP(firstCtx, 1, network, a.core.listen, "", "discord", desync.DiscordRoute, false); err == nil {
 		t.Fatal("interrupted calibration succeeded")
 	}
 	firstPass.Store(false)
-	if err := a.calibrateDesyncTCP(context.Background(), 1, network, a.core.listen, "", "discord", desync.DiscordRoute); err != nil {
+	if _, err := a.calibrateDesyncTCP(context.Background(), 1, network, a.core.listen, "", "discord", desync.DiscordRoute, false); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case selected := <-selections:
-		if selected != desync.DiscordRoute+"-"+candID("discord", 2) || firstCalls.Load() != 2 {
-			t.Fatalf("retried the prefix instead of resuming: %s calls=%d", selected, firstCalls.Load())
+		if selected != desync.DiscordRoute+"-"+candID("discord", 1) || firstCalls.Load() != 2 {
+			t.Fatalf("did not resume with the interrupted candidate: %s calls=%d", selected, firstCalls.Load())
 		}
 	default:
 		t.Fatal("resumed calibration did not apply a candidate")

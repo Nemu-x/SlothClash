@@ -266,12 +266,12 @@ func TestDesyncUnavailableProfileRetainsSelectorAndBackgroundSearchCannotSwitch(
 	}
 	candidatesPass.Store(true)
 	a.desyncCtl.setService(1, "youtube", DesyncAutoService{Phase: "profile", Candidate: "profile"})
-	first, err := a.findDesyncTCP(context.Background(), 1, a.desyncCtl.status.Network, a.core.listen, "", "youtube", desync.YouTubeRoute, true)
+	first, err := a.findDesyncTCP(context.Background(), 1, a.desyncCtl.status.Network, a.core.listen, "", "youtube", desync.YouTubeRoute, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := a.findDesyncTCP(context.Background(), 1, a.desyncCtl.status.Network, a.core.listen, "", "youtube", desync.YouTubeRoute, true)
-	if err != nil || first.ID != second.ID {
+	second, err := a.findDesyncTCP(context.Background(), 1, a.desyncCtl.status.Network, a.core.listen, "", "youtube", desync.YouTubeRoute, true, false)
+	if err != nil || first.winner.ID != second.winner.ID {
 		t.Fatal("background confirmation rotated a passing candidate")
 	}
 	if puts.Load() != 0 || a.GetDesyncAutoStatus().YouTube.Phase != "profile" {

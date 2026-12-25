@@ -8,7 +8,7 @@ import (
 
 // presetIDOf is the catalog ID of the preset called name.
 func presetIDOf(name string) string {
-	for _, p := range presets.TCP() {
+	for _, p := range desync.TCPPresets() {
 		if p.Name == name {
 			return p.ID()
 		}

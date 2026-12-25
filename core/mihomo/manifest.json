@@ -230,6 +230,11 @@
     {
       "file": "0054-desync-v0.3.0.patch",
       "sha256": "937de63575f5b1d525fd3bbcc8dd33a7672a56dc12055088dc91e594f16c336a"
+    },
+    {
+      "file": "0055-transfer-browser-hello.patch",
+      "sha256": "925d8245e62b466426363e602e0b76bccd5bac7f563f8d53ed598b7f5d9cd9cc",
+      "feature": "transfer-hello"
     }
   ],
   "assets": {

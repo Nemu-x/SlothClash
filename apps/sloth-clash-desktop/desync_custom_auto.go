@@ -363,6 +363,10 @@ func (a *App) calibrateDesyncCustom(ctx context.Context, lease uint64, network, 
 		if ctx.Err() != nil {
 			return
 		}
+		if desyncInconclusive(err) {
+			retry(err)
+			return
+		}
 		if err == nil {
 			if !selectMember("DIRECT") {
 				return
@@ -397,6 +401,10 @@ func (a *App) calibrateDesyncCustom(ctx context.Context, lease uint64, network, 
 	})
 	cancel()
 	if ctx.Err() != nil {
+		return
+	}
+	if desyncInconclusive(err) {
+		plan.due = time.Now().Add(desyncInconclusiveRetry) // resume the search
 		return
 	}
 	if err == nil {

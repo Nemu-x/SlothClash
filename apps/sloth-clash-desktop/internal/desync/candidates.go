@@ -2,6 +2,7 @@ package desync
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,7 +45,7 @@ func Allowed(caps dlib.Capabilities) dlib.Capabilities {
 }
 
 // Candidate is one strategy a route can use: a preset of the desync library's
-// catalog. ID is the catalog's stable ID (persisted in the winner cache);
+// catalog or one of ownPresets. ID is the catalog's stable ID (persisted in the winner cache);
 // Name(route) is the generated outbound implementing it on route.
 type Candidate struct {
 	ID string
@@ -62,10 +63,51 @@ func (c Candidate) Name(route string) string { return route + "-" + c.ID }
 // the plain DIRECT member of its group, with no transform.
 const DirectID = "direct"
 
-// youtubeLead is tried first for YouTube when nothing is cached: TLS record
-// fragmentation 3 bytes into the server name, the proven default of the
-// hand-written list this catalog replaced.
-const youtubeLead = "tlsrec-3s"
+// denseRecords cuts a TLS record every 6 bytes from the server name on.
+// Filters look for the end of the name ("googlevideo.com"), and every cut of
+// the catalog is near its start: "www|.youtube.com" leaves what they look for
+// in one piece. A filter that gives up on a ClientHello longer than one packet
+// hides that as long as the name is in the first packet, but Chrome
+// shuffles its extensions and puts the name into the second one in every other
+// connection. The spacing cuts any blocked name of 7 characters or more, wherever it is
+// within the first 60; a cut past the name is harmless.
+var denseRecords = func() (cuts []dlib.Pos) {
+	for at := 6; at <= 60; at += 6 {
+		cuts = append(cuts, dlib.Pos{Offset: at, FromSNI: true})
+	}
+	return cuts
+}()
+
+// ownPresets are the strategies the library's catalog lacks, in its form (the
+// ID is made from the options in the same way). Both were measured 2026-12-25
+// on a filtered network with the ClientHellos of Chrome 133 and 155, Firefox
+// 156 and small ones: of 40 connections of Chrome 155 the record splits passed
+// 17 to 26 (www.youtube.com, redirector.googlevideo.com) and none to the video
+// servers in the provider's network.
+func ownPresets() []presets.Preset {
+	return []presets.Preset{
+		{Name: "tlsrec-dense", Description: "TLS records split every 6 bytes through the server name",
+			Options: dlib.Options{TLSRec: slices.Clone(denseRecords)}, Rank: 11},
+		// The one strategy that passed YouTube's video servers every time. The
+		// first byte is sent again by TCP, about 50 ms per connection.
+		{Name: "tlsrec-dense-disorder-1", Description: "TLS records split every 6 bytes through the server name, first byte sent with hop limit 1",
+			Options: dlib.Options{TLSRec: slices.Clone(denseRecords), Split: []dlib.Pos{{Offset: 1}}, Disorder: true},
+			Needs:   []presets.Feature{presets.FeatureDisorder}, Rank: 41},
+	}
+}
+
+// TCPPresets is the library's catalog and the app's own strategies.
+func TCPPresets() []presets.Preset { return append(presets.TCP(), ownPresets()...) }
+
+// youtubeLeads are tried first for YouTube when nothing is cached.
+var youtubeLeads = []string{"tlsrec-dense-disorder-1", "tlsrec-dense", "tlsrec-3s"}
+
+// discordLeads are tried first for Discord. Some networks pass its handshake
+// with a record split and then freeze the connection after the first kilobytes
+// (its hosts are behind Cloudflare); there only a low-TTL decoy gets data
+// through, and the catalog order has 16 strategies before the first of those.
+// Measured 2026-12-25 on such a network.
+var discordLeads = []string{"tlsrec-1s", "fake-ttl5", "fake-ttl3"}
 
 // maxVoiceRepeats bounds the UDP burst of voice candidates: the catalog's
 // heavy preset (12 decoys before each of the first datagrams) is left out,
@@ -93,20 +135,33 @@ func Candidates(service string, caps dlib.Capabilities) []Candidate {
 		}
 		return out
 	}
-	usable, _ := presets.Filter(presets.TCP(), caps)
+	usable, _ := presets.Filter(TCPPresets(), caps)
 	for _, p := range presets.Ranked(usable) {
 		o := p.Options
 		if !o.Enabled() || !tcpExpressible(o) {
 			continue
 		}
-		c := Candidate{ID: p.ID(), Preset: p.Name, TCP: &o}
-		if service == "youtube" && p.Name == youtubeLead {
-			out = append([]Candidate{c}, out...)
-			continue
-		}
-		out = append(out, c)
+		out = append(out, Candidate{ID: p.ID(), Preset: p.Name, TCP: &o})
+	}
+	switch service {
+	case "youtube":
+		return leading(out, youtubeLeads)
+	case "discord":
+		return leading(out, discordLeads)
 	}
 	return out
+}
+
+// leading moves the named presets to the front, in the order of names.
+func leading(candidates []Candidate, names []string) []Candidate {
+	rank := func(c Candidate) int {
+		if i := slices.Index(names, c.Preset); i >= 0 {
+			return i
+		}
+		return len(names)
+	}
+	slices.SortStableFunc(candidates, func(a, b Candidate) int { return rank(a) - rank(b) })
+	return candidates
 }
 
 // Ordered is Candidates(service, caps) with the cached winner, if any, moved
@@ -135,7 +190,7 @@ func udpRepeats(o dlib.UDPOptions) int {
 // outbound. The catalog sets none of the others; a future preset that does
 // is skipped rather than generated without them.
 func tcpExpressible(o dlib.Options) bool {
-	return o.ClientHello == nil
+	return o.ClientHello == nil && (o.Fake == nil || len(o.Fake.Payload) == 0)
 }
 
 func udpExpressible(o dlib.UDPOptions) bool {
@@ -324,15 +379,24 @@ func cachedID(id string) string {
 	if _, ok := presets.ByID(id); ok {
 		return id
 	}
+	for _, p := range ownPresets() {
+		if p.ID() == id {
+			return id
+		}
+	}
 	return ""
 }
 
+// CacheLifetime is how long a winner stays the first one to try. It is always
+// tested again before it counts, so this only bounds how old a hint may be.
+const CacheLifetime = 14 * 24 * time.Hour
+
 // CachedSelection returns the candidate ID cached as the winner for service on
-// network, or "" when there is none, it is older than a day, or it names no
+// network, or "" when there is none, it is older than CacheLifetime, or it names no
 // strategy of the current catalog.
 func CachedSelection(cache []CacheEntry, network, service string) string {
 	for _, c := range cache {
-		if c.Network != network || time.Now().Unix()-c.Updated > 86400 {
+		if c.Network != network || time.Now().Unix()-c.Updated > int64(CacheLifetime/time.Second) {
 			continue
 		}
 		if domain, ok := CustomServiceDomain(service); ok {

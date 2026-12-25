@@ -1228,8 +1228,8 @@ rule-providers:
 ```
 
 A request error, a status other than 2xx and 304, and a body that breaks off or is empty move on to
-the next address. `header`, `proxy` and `size-limit` apply to each of them (so a token in `header`
-goes to every address), the ETag is kept per address, a 304 is an answer. When none answers, the
+the next address (more does since 0060). `proxy` and `size-limit` apply to each of them, `header` to
+those of the same origin (0060), the ETag is kept per address, a 304 is an answer. When none answers, the
 provider keeps the data and the file it has and is read again on its normal schedule. At most 8
 addresses, `http`/`https` only; each has the usual timeout and all together get three of them,
 because providers are read while a config is applied. The provider API shows `lastUrl`, scheme
@@ -1395,6 +1395,29 @@ worst, and closing them leaves none.
 
 Ported from getmikan/Citrus#232 (`95981355`) and #236 (`bd9f5d9d`). Tests: `tunnel`, `component/nat`,
 `config`, `hub/executor`, `hub/route`, `listener/config`. mihomo: none claimed.
+
+### 0060 `fallback-urls`: check the answer, keep the tokens
+
+Until now (0050) any answer with a body ended the search and every header went to every address.
+
+- **What moves on to the next address:** also a document that does not parse, an HTML page, a rule file
+  without rules, a subscription without usable proxies, an answer over `size-limit`. Only an accepted
+  document reaches the cache file and sets the traffic counters (`subscription-userinfo`).
+- **What a mirror is sent:** an address on another scheme, host or port than `url` gets of the
+  configured `header` only `User-Agent`, `Accept`, `Accept-Language`, `Cache-Control` and `Pragma`. A
+  token or a device ID (`Authorization`, `Cookie`, `X-Api-Key`, `X-HWID`) may have any name, so the list
+  is of what is sent. A mirror that needs a token of its own takes it in its address.
+- **Redirects** to another origin are treated the same way. The `Referer`, which names the address with
+  its token, goes to no other origin, also without `fallback-urls`. A change from `http` to `https` on
+  the same host is not another origin.
+- **Time:** `url` has one whole timeout, the fallback addresses share the rest of the three, so one that
+  hangs does not keep the last from being tried.
+
+Without `fallback-urls` nothing else changes: that includes `size-limit`, which cuts the body there.
+
+After getmikan/Citrus#242 (`cab8034f`), which holds back `Authorization`, `Proxy-Authorization` and
+`Cookie`. Tests: `component/resource`, `adapter/provider`, `rules/provider`. mihomo: none claimed.
+Delete with 0050.
 
 ### What else Rerowros/veles changes
 

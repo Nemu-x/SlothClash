@@ -22,7 +22,7 @@ Linux: 90 connections to a close server, early data sent once, no second
 connection after a certificate error).
 
 diff --git a/adapter/outbound/desync.go b/adapter/outbound/desync.go
-index e2ffe0ff..2aa9d461 100644
+index c5766972..63e48d71 100644
 --- a/adapter/outbound/desync.go
 +++ b/adapter/outbound/desync.go
 @@ -231,6 +231,19 @@ func (d *Desync) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn,
@@ -66,7 +66,14 @@ index e2ffe0ff..2aa9d461 100644
  }
  
  func newDesyncConn(dc *desyncConn, a C.ProxyAdapter) C.Conn {
-@@ -736,7 +754,13 @@ func newDesyncConn(dc *desyncConn, a C.ProxyAdapter) C.Conn {
+@@ -752,12 +770,19 @@ func DesyncBusy(conn net.Conn, err error) error {
+ // FakeQueued reports whether the fake waits for its turn, or did so until the
+ // connection ended.
+ func (c *desyncConn) FakeQueued() bool {
+-	tc, ok := c.Conn.(interface{ FakeQueued() bool })
++	conn, _ := c.current()
++	tc, ok := conn.(interface{ FakeQueued() bool })
+ 	return ok && tc.FakeQueued()
  }
  
  func (c *desyncConn) Write(p []byte) (int, error) {
@@ -81,7 +88,7 @@ index e2ffe0ff..2aa9d461 100644
  	if c.lastFakeTTL != nil && len(p) > 0 && !c.reported.Load() {
  		c.reportFake(p)
  	}
-@@ -748,7 +772,8 @@ func (c *desyncConn) Write(p []byte) (int, error) {
+@@ -769,7 +794,8 @@ func (c *desyncConn) Write(p []byte) (int, error) {
  // the hop limit recording that auto-ttl enabled is turned off then, as the
  // transformer does once it read the value.
  func (c *desyncConn) reportFake(p []byte) {
@@ -91,7 +98,7 @@ index e2ffe0ff..2aa9d461 100644
  		if ttl, auto := tc.FakeTTL(); ttl != 0 {
  			v := int32(ttl)
  			if auto {
-@@ -762,22 +787,30 @@ func (c *desyncConn) reportFake(p []byte) {
+@@ -783,22 +809,30 @@ func (c *desyncConn) reportFake(p []byte) {
  	if !c.written.Swap(true) && p[0] != 0x16 {
  		c.reported.Store(true)
  		if c.autoTTL {

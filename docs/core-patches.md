@@ -1318,7 +1318,8 @@ that network go without a decoy. The catalog has two more TCP strategies, `tlsre
 Windows sends two TCP fakes at a time per process. A connection that gets no turn fails with "too many
 pending TCP fake operations", which says nothing about its strategy. A health check that ends there
 keeps the state and the history of the proxy, and a `url-test`, `fallback` or `load-balance` group does
-not count it towards the failures that start a health check. The desktop controller did this already.
+not count it towards the failures that start a health check. The same goes for a check or a transfer
+test that runs out of time while the fake still waits. The desktop controller did this already.
 
 The health check is ported from getmikan/Citrus#253 (`b25bf1d0`). Tests: `adapter`,
 `adapter/outboundgroup`. mihomo: none claimed.

@@ -9,6 +9,8 @@ Windows sends two TCP fakes at a time per process. A connection that gets no
 turn fails with ErrFakeBusy, which says nothing about its strategy: a health
 check that ends there keeps the state and the history of the proxy, and a group
 does not count it towards the failures that start a health check.
+So does a check or a transfer test that runs out of time while the fake waits,
+which sees its own timeout instead (Conn.FakeQueued).
 
 The health check is ported from getmikan/Citrus#253 (b25bf1d0, Nemu-x); the
 check that reads a body (0049) and the groups are added here.
@@ -16,10 +18,18 @@ check that reads a body (0049) and the groups are added here.
 Tests: adapter, adapter/outboundgroup.
 
 diff --git a/adapter/adapter.go b/adapter/adapter.go
-index 6f24dc0c..578c3f16 100644
+index 6f24dc0c..8ad26e96 100644
 --- a/adapter/adapter.go
 +++ b/adapter/adapter.go
-@@ -18,6 +18,7 @@ import (
+@@ -10,6 +10,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter/outbound"
+ 	"github.com/metacubex/mihomo/common/atomic"
+ 	"github.com/metacubex/mihomo/common/queue"
+ 	"github.com/metacubex/mihomo/common/utils"
+@@ -18,6 +19,7 @@ import (
  	C "github.com/metacubex/mihomo/constant"
  	"github.com/metacubex/mihomo/log"
  
@@ -27,7 +37,7 @@ index 6f24dc0c..578c3f16 100644
  	"github.com/metacubex/http"
  )
  
-@@ -172,6 +173,11 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+@@ -172,6 +174,11 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
  		if canceled {
  			return // a check that was called off says nothing about the proxy
  		}
@@ -39,21 +49,32 @@ index 6f24dc0c..578c3f16 100644
  		alive := err == nil
  		record := C.DelayHistory{Time: time.Now()}
  		if alive {
+@@ -262,6 +269,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 	resp, err := client.Do(req)
+ 
+ 	if err != nil {
++		err = outbound.DesyncBusy(instance, err)
+ 		return
+ 	}
+ 
 diff --git a/adapter/adapter_busy_test.go b/adapter/adapter_busy_test.go
 new file mode 100644
-index 00000000..47110da5
+index 00000000..06fd383a
 --- /dev/null
 +++ b/adapter/adapter_busy_test.go
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,115 @@
 +package adapter
 +
 +import (
 +	"context"
++	"errors"
 +	"fmt"
 +	"io"
 +	"net"
 +	"os"
++	"sync"
 +	"testing"
++	"time"
 +
 +	"github.com/metacubex/mihomo/adapter/outbound"
 +	C "github.com/metacubex/mihomo/constant"
@@ -112,6 +133,83 @@ index 00000000..47110da5
 +		})
 +	}
 +}
++
++// queued is a desync connection whose fake waits until the connection is closed.
++type queued struct {
++	C.ProxyAdapter
++	waits bool
++}
++
++type queuedConn struct {
++	net.Conn
++	waits  bool
++	closed chan struct{}
++	once   *sync.Once
++}
++
++func (c queuedConn) FakeQueued() bool { return c.waits }
++
++func (c queuedConn) Write([]byte) (int, error) { <-c.closed; return 0, net.ErrClosed }
++
++func (c queuedConn) Close() error {
++	c.once.Do(func() { close(c.closed) })
++	return c.Conn.Close()
++}
++
++func (a queued) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
++	client, server := net.Pipe()
++	go func() { _, _ = io.Copy(io.Discard, server); _ = server.Close() }()
++	return outbound.NewConn(queuedConn{client, a.waits, make(chan struct{}), new(sync.Once)}, a), nil
++}
++
++// The test runs out of time before the queue does: it sees its own timeout, not
++// the error of the write, and must not take the proxy for dead either.
++func TestURLTestEndsWhileFakeIsQueued(t *testing.T) {
++	const url = "https://example.com/"
++	for _, target := range []string{url, TransferCheckURL("test", url, 1024, 0, 0)} {
++		for _, waits := range []bool{true, false} {
++			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
++			p := NewProxy(queued{outbound.NewDirect(), waits})
++			_, err := p.URLTest(ctx, target, nil)
++			cancel()
++			require.Error(t, err)
++			assert.Equal(t, waits, errors.Is(err, desync.ErrFakeBusy), err)
++			assert.Equal(t, waits, p.AliveForTestUrl(target))
++		}
++	}
++}
+diff --git a/adapter/outbound/desync.go b/adapter/outbound/desync.go
+index e2ffe0ff..c5766972 100644
+--- a/adapter/outbound/desync.go
++++ b/adapter/outbound/desync.go
+@@ -735,6 +735,27 @@ func newDesyncConn(dc *desyncConn, a C.ProxyAdapter) C.Conn {
+ 	return cc
+ }
+ 
++// DesyncBusy marks err as desync.ErrFakeBusy when conn is a desync connection
++// whose fake was still waiting behind those of others (SlothClash core patch
++// 0056). A caller that ran out of time meanwhile sees only its own timeout,
++// since crypto/tls drops the error of the write.
++func DesyncBusy(conn net.Conn, err error) error {
++	if err == nil || errors.Is(err, desync.ErrFakeBusy) {
++		return err
++	}
++	if c, ok := N.FindUpstream[interface{ FakeQueued() bool }](conn, nil); ok && c.FakeQueued() {
++		return fmt.Errorf("%w: %w", desync.ErrFakeBusy, err)
++	}
++	return err
++}
++
++// FakeQueued reports whether the fake waits for its turn, or did so until the
++// connection ended.
++func (c *desyncConn) FakeQueued() bool {
++	tc, ok := c.Conn.(interface{ FakeQueued() bool })
++	return ok && tc.FakeQueued()
++}
++
+ func (c *desyncConn) Write(p []byte) (int, error) {
+ 	n, err := c.Conn.Write(p)
+ 	if c.lastFakeTTL != nil && len(p) > 0 && !c.reported.Load() {
 diff --git a/adapter/outboundgroup/busy_test.go b/adapter/outboundgroup/busy_test.go
 new file mode 100644
 index 00000000..857894c3
@@ -177,6 +275,41 @@ index dcd3d7f2..4aa1041e 100644
  		return
  	}
  
+diff --git a/adapter/transfer.go b/adapter/transfer.go
+index 697f2523..c6deb216 100644
+--- a/adapter/transfer.go
++++ b/adapter/transfer.go
+@@ -26,6 +26,7 @@ import (
+ 	"sync/atomic"
+ 	"time"
+ 
++	"github.com/metacubex/mihomo/adapter/outbound"
+ 	"github.com/metacubex/mihomo/common/utils"
+ 	"github.com/metacubex/mihomo/component/ca"
+ 	tlsC "github.com/metacubex/mihomo/component/tls"
+@@ -220,7 +221,13 @@ func (c browserConn) ConnectionState() tls.ConnectionState {
+ // against the system roots for the URL's host, redirects are not followed.
+ func TransferWith(ctx context.Context, p C.ProxyAdapter, target *url.URL, opts TransferOptions) (out TransferResult, err error) {
+ 	var connected atomic.Bool
+-	defer func() { out.Connected = connected.Load() }()
++	var dialed atomic.Pointer[C.Conn]
++	defer func() {
++		out.Connected = connected.Load()
++		if conn := dialed.Load(); conn != nil {
++			err = outbound.DesyncBusy(*conn, err)
++		}
++	}()
+ 	expected, minBytes, maxBytes, stall := opts.Expected, opts.MinBytes, opts.MaxBytes, opts.Stall
+ 	port := target.Port()
+ 	if port == "" {
+@@ -240,6 +247,7 @@ func TransferWith(ctx context.Context, p C.ProxyAdapter, target *url.URL, opts T
+ 			conn, err := p.DialContext(ctx, &m)
+ 			if err == nil {
+ 				connected.Store(true)
++				dialed.Store(&conn)
+ 			}
+ 			return conn, err
+ 		},
 diff --git a/go.mod b/go.mod
 index 49fee4a8..1230ca38 100644
 --- a/go.mod

@@ -255,6 +255,10 @@
     {
       "file": "0060-fallback-urls-strict.patch",
       "sha256": "26979914285bd64bb5c26f97faed8e4f940e4987a91145c0c7b401be82ed2658"
+    },
+    {
+      "file": "0061-reality-mlkem-explicit-off.patch",
+      "sha256": "25483e463739e7b5a9b90b68d0a9e9fd352417ffe2588e17316db23011ed8c4e"
     }
   ],
   "assets": {

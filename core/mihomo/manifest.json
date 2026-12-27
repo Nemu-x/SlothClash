@@ -283,6 +283,10 @@
     {
       "file": "0067-vless-ticket-wall-clock.patch",
       "sha256": "3ac03c3514096e29de49e4e212bf490d537dcaacd46ed2721126e25622983d8a"
+    },
+    {
+      "file": "0068-xhttp-lost-upload.patch",
+      "sha256": "03cfb286a45a62762929d5ccaadded414d935ce0705710ce9f1825c299ec91e0"
     }
   ],
   "assets": {

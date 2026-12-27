@@ -271,6 +271,10 @@
     {
       "file": "0064-xhttp-one-download.patch",
       "sha256": "42021bcca2238c9f7f5ba01d5a9ecfe90d20f93059461e71d72608cb2417f106"
+    },
+    {
+      "file": "0065-dns-reset-policy-servers.patch",
+      "sha256": "fa7b4732702993c72910742c6eb896fca7f64ce0b9714797103ed0d4f9bd3f78"
     }
   ],
   "assets": {

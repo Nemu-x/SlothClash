@@ -1472,6 +1472,22 @@ Tests: `TestPopLastConcurrent` (panics or reports a race without the change), `T
 `TestPutBoundedConcurrent`, `TestURLTestHistoryBounded`. mihomo: none claimed; the code is the same in
 v1.19.36. Delete when it is fixed there.
 
+### 0064 XHTTP server: one download per session
+
+The XHTTP server gave every GET of a session an inner handler of its own. Two of them read the same
+upload queue and take the data from each other, which breaks the connection. While a download is
+served, another one of the same session now gets 409; the first goes on undisturbed, and the ID is
+free again when it ends, so a proxy in front of the server can ask again after a broken connection.
+
+Only `beginDownload` comes from [Citrus](https://github.com/getmikan/Citrus) (8fb9ce87, GPL-3.0). The
+limits of its server for sessions that are not authenticated yet are not part of this patch. mihomo
+and Xray clients ask for one download per session, so nothing changes for them.
+
+Tests: `TestServerSecondDownloadRefused`, `TestServerConcurrentDownloads`,
+`TestServerDownloadAfterTheFirstEnded`; `TestXrayClientXHTTPInbound` in `tests/reality-lab` runs Xray
+25.7.25 and 26.11.9 as clients of the core's inbound in packet-up, stream-up and stream-one. mihomo:
+none claimed; the code is the same in v1.19.36. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

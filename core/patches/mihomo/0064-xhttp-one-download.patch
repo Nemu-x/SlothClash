@@ -1,0 +1,218 @@
+SlothClash core patch 0064: one download per XHTTP session.
+
+The XHTTP server served every GET of a session with an inner handler of its
+own. Two of them read the same upload queue and take the data from each other,
+which breaks the connection.
+
+- While a download of the session is served, another one gets 409.
+- The first one goes on undisturbed, and the ID is free again when it ends.
+
+Only beginDownload is taken from getmikan/Citrus (8fb9ce87, GPL-3.0); the rest
+of its server is not. Clients ask for one download per session.
+
+diff --git a/transport/xhttp/server.go b/transport/xhttp/server.go
+index d0f3c3fb..8a6651e9 100644
+--- a/transport/xhttp/server.go
++++ b/transport/xhttp/server.go
+@@ -80,6 +80,7 @@ type httpSession struct {
+ 	uploadQueue *UploadQueue
+ 	connected   chan struct{}
+ 	once        sync.Once
++	downloading bool // a download is being served; guarded by requestHandler.mu
+ }
+ 
+ func newHTTPSession(maxPackets int) *httpSession {
+@@ -181,6 +182,21 @@ func (h *requestHandler) getSession(sessionID string) *httpSession {
+ 	return h.sessions[sessionID]
+ }
+ 
++// beginDownload marks the download of s as served. A second one would run
++// another inner handler on the same upload queue, and the two would take the
++// uploaded data from each other.
++//
++// SlothClash core patch 0064, from getmikan/Citrus (8fb9ce87).
++func (h *requestHandler) beginDownload(s *httpSession) bool {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if s.downloading {
++		return false
++	}
++	s.downloading = true
++	return true
++}
++
+ func (h *requestHandler) normalizedMode() string {
+ 	if h.config.Mode == "" {
+ 		return "auto"
+@@ -429,6 +445,10 @@ func (h *requestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 
+ 	// stream-up/packet-up download: GET /path/{session}
+ 	if r.Method == http.MethodGet && sessionId != "" && seqStr == "" && h.allowSessionDownload() {
++		if !h.beginDownload(currentSession) {
++			http.Error(w, "session download already in progress", http.StatusConflict)
++			return
++		}
+ 		currentSession.markConnected()
+ 
+ 		// magic header instructs nginx + apache to not buffer response body
+diff --git a/transport/xhttp/server_download_test.go b/transport/xhttp/server_download_test.go
+new file mode 100644
+index 00000000..c3331501
+--- /dev/null
++++ b/transport/xhttp/server_download_test.go
+@@ -0,0 +1,155 @@
++package xhttp
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/metacubex/http/httptest"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// SlothClash core patch 0064.
++
++func startDownloadServer(t *testing.T, mode string) (url string, handlers *atomic.Int32) {
++	handlers = new(atomic.Int32)
++	handler, err := NewServerHandler(ServerOption{
++		Config: Config{Path: "/xhttp", Mode: mode},
++		ConnHandler: func(conn net.Conn) { // echo
++			handlers.Add(1)
++			defer conn.Close()
++			_, _ = io.Copy(conn, conn)
++		},
++	})
++	require.NoError(t, err)
++	server := httptest.NewServer(handler)
++	t.Cleanup(server.Close)
++	return server.URL + "/xhttp/", handlers
++}
++
++func sessionRequest(t *testing.T, ctx context.Context, method, url string, body []byte) *http.Response {
++	t.Helper()
++	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
++	require.NoError(t, err)
++	req.Header.Set("Referer", "https://example.com/?x_padding="+string(bytes.Repeat([]byte{'X'}, 200)))
++	resp, err := http.DefaultClient.Do(req)
++	require.NoError(t, err)
++	return resp
++}
++
++func upload(t *testing.T, ctx context.Context, url, data string) {
++	t.Helper()
++	resp := sessionRequest(t, ctx, http.MethodPost, url, []byte(data))
++	_ = resp.Body.Close()
++	require.Equal(t, http.StatusOK, resp.StatusCode)
++}
++
++func readString(t *testing.T, r io.Reader, n int) string {
++	t.Helper()
++	b := make([]byte, n)
++	_, err := io.ReadFull(r, b)
++	require.NoError(t, err)
++	return string(b)
++}
++
++// One session, one download: whoever asks for the same session again gets 409,
++// and the first download keeps all of its data.
++func TestServerSecondDownloadRefused(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++	base, handlers := startDownloadServer(t, "packet-up")
++
++	first := sessionRequest(t, ctx, http.MethodGet, base+"s", nil)
++	defer first.Body.Close()
++	require.Equal(t, http.StatusOK, first.StatusCode)
++	upload(t, ctx, base+"s/0", "one")
++	assert.Equal(t, "one", readString(t, first.Body, 3))
++
++	for i := 0; i < 5; i++ {
++		second := sessionRequest(t, ctx, http.MethodGet, base+"s", nil)
++		_ = second.Body.Close()
++		assert.Equal(t, http.StatusConflict, second.StatusCode)
++	}
++
++	upload(t, ctx, base+"s/1", "two") // the refused ones did not end the session
++	assert.Equal(t, "two", readString(t, first.Body, 3))
++	assert.EqualValues(t, 1, handlers.Load())
++
++	other := sessionRequest(t, ctx, http.MethodGet, base+"other", nil)
++	defer other.Body.Close()
++	assert.Equal(t, http.StatusOK, other.StatusCode)
++}
++
++// Of many downloads at once exactly one is served.
++func TestServerConcurrentDownloads(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++	base, handlers := startDownloadServer(t, "auto")
++
++	const n = 16
++	start := make(chan struct{})
++	responses := make(chan *http.Response, n)
++	for i := 0; i < n; i++ {
++		go func() {
++			<-start
++			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"s", nil)
++			req.Header.Set("Referer", "https://example.com/?x_padding="+string(bytes.Repeat([]byte{'X'}, 200)))
++			resp, err := http.DefaultClient.Do(req)
++			if err != nil {
++				t.Error(err)
++			}
++			responses <- resp
++		}()
++	}
++	close(start)
++	served := 0
++	for i := 0; i < n; i++ {
++		resp := <-responses
++		if resp == nil {
++			continue
++		}
++		defer resp.Body.Close()
++		if resp.StatusCode == http.StatusOK {
++			served++
++		} else {
++			assert.Equal(t, http.StatusConflict, resp.StatusCode)
++		}
++	}
++	assert.Equal(t, 1, served)
++	assert.Eventually(t, func() bool { return handlers.Load() > 0 }, 10*time.Second, 10*time.Millisecond)
++	assert.EqualValues(t, 1, handlers.Load())
++}
++
++// A download that ended frees the session ID: a proxy in front of the server
++// that asks again after a broken connection is served.
++func TestServerDownloadAfterTheFirstEnded(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++	base, _ := startDownloadServer(t, "packet-up")
++
++	firstCtx, drop := context.WithCancel(ctx)
++	first := sessionRequest(t, firstCtx, http.MethodGet, base+"s", nil)
++	require.Equal(t, http.StatusOK, first.StatusCode)
++	drop()
++	_ = first.Body.Close()
++
++	for { // 409 until the server has noticed; ctx bounds the wait
++		again := sessionRequest(t, ctx, http.MethodGet, base+"s", nil)
++		if again.StatusCode == http.StatusConflict {
++			_ = again.Body.Close()
++			time.Sleep(20 * time.Millisecond)
++			continue
++		}
++		defer again.Body.Close()
++		require.Equal(t, http.StatusOK, again.StatusCode)
++		upload(t, ctx, base+"s/0", "new")
++		assert.Equal(t, "new", readString(t, again.Body, 3))
++		return
++	}
++}

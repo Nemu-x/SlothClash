@@ -1,0 +1,443 @@
+SlothClash core patch 0065: a network change resets every DNS client.
+
+ResetConnection reached nameserver, fallback and default-nameserver only. The
+servers of nameserver-policy and proxy-server-nameserver-policy kept their DoH,
+DoT and DoQ connections from the old network, and queries hung on them until
+the timeout.
+
+- The servers of the policies are reset too, a shared one once.
+- DoT closes a connection whose query began before the reset and ended after it.
+- The servers got over DHCP are read under the lock.
+
+From getmikan/Citrus (61339a59, 916b393e, 472d4c39, GPL-3.0).
+
+diff --git a/dns/dhcp.go b/dns/dhcp.go
+index fdd9b2f1..72fe1994 100644
+--- a/dns/dhcp.go
++++ b/dns/dhcp.go
+@@ -54,7 +54,10 @@ func (d *dhcpClient) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg,
+ }
+ 
+ func (d *dhcpClient) ResetConnection() {
+-	for _, client := range d.clients {
++	d.lock.Lock()
++	clients := d.clients // replaced, not changed, by a fetch
++	d.lock.Unlock()
++	for _, client := range clients {
+ 		client.ResetConnection()
+ 	}
+ }
+diff --git a/dns/dot.go b/dns/dot.go
+index 78baef19..d4eaeecf 100644
+--- a/dns/dot.go
++++ b/dns/dot.go
+@@ -29,6 +29,7 @@ type dnsOverTLS struct {
+ 
+ 	access      sync.Mutex
+ 	connections deque.Deque[net.Conn] // LIFO
++	generation  uint64                // of the connections; ResetConnection starts a new one
+ }
+ 
+ var _ dnsClient = (*dnsOverTLS)(nil)
+@@ -59,9 +60,11 @@ func (t *dnsOverTLS) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, err
+ 
+ 			var conn net.Conn
+ 			isOldConn := true
++			var generation uint64
+ 
+ 			if !t.disableReuse {
+ 				t.access.Lock()
++				generation = t.generation
+ 				if t.connections.Len() > 0 {
+ 					conn = t.connections.PopBack()
+ 				}
+@@ -96,13 +99,7 @@ func (t *dnsOverTLS) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, err
+ 			}
+ 
+ 			if !t.disableReuse {
+-				t.access.Lock()
+-				if t.connections.Len() >= maxOldDotConns {
+-					oldConn := t.connections.PopFront()
+-					go oldConn.Close() // close in a new goroutine, not blocking the current task
+-				}
+-				t.connections.PushBack(conn)
+-				t.access.Unlock()
++				t.keepConn(conn, generation)
+ 			} else {
+ 				_ = conn.Close()
+ 			}
+@@ -118,6 +115,22 @@ func (t *dnsOverTLS) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, err
+ 	}
+ }
+ 
++// keepConn keeps conn for the next query, unless ResetConnection was called
++// since generation: conn is on the old network then.
++func (t *dnsOverTLS) keepConn(conn net.Conn, generation uint64) {
++	t.access.Lock()
++	defer t.access.Unlock()
++	if t.generation != generation {
++		go conn.Close() // close in a new goroutine, not blocking the current task
++		return
++	}
++	if t.connections.Len() >= maxOldDotConns {
++		oldConn := t.connections.PopFront()
++		go oldConn.Close() // close in a new goroutine, not blocking the current task
++	}
++	t.connections.PushBack(conn)
++}
++
+ func (t *dnsOverTLS) dialContext(ctx context.Context) (net.Conn, error) {
+ 	conn, err := t.dialer.DialContext(ctx, "tcp", net.JoinHostPort(t.host, t.port))
+ 	if err != nil {
+@@ -148,6 +161,7 @@ func (t *dnsOverTLS) dialContext(ctx context.Context) (net.Conn, error) {
+ func (t *dnsOverTLS) ResetConnection() {
+ 	if !t.disableReuse {
+ 		t.access.Lock()
++		t.generation++
+ 		for t.connections.Len() > 0 {
+ 			oldConn := t.connections.PopFront()
+ 			go oldConn.Close() // close in a new goroutine, not blocking the current task
+diff --git a/dns/dot_reset_test.go b/dns/dot_reset_test.go
+new file mode 100644
+index 00000000..56284422
+--- /dev/null
++++ b/dns/dot_reset_test.go
+@@ -0,0 +1,30 @@
++package dns
++
++import (
++	"net"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/assert"
++)
++
++// A query that began before ResetConnection and is answered after it must not
++// put its connection, made on the old network, back among the idle ones.
++func TestDoTConnectionFromBeforeResetIsNotKept(t *testing.T) {
++	dot := newDoTClient("192.0.2.1:853", nil, nil, nil, "")
++	conn, peer := net.Pipe()
++	defer peer.Close()
++
++	dot.ResetConnection() // while the query with conn is in flight
++	dot.keepConn(conn, 0)
++	assert.Zero(t, dot.connections.Len())
++	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
++	_, err := peer.Read(make([]byte, 1))
++	assert.ErrorContains(t, err, "EOF")
++
++	next, nextPeer := net.Pipe()
++	defer nextPeer.Close()
++	defer next.Close()
++	dot.keepConn(next, dot.generation)
++	assert.Equal(t, 1, dot.connections.Len())
++}
+diff --git a/dns/policy.go b/dns/policy.go
+index 50dc1719..1dad29c0 100644
+--- a/dns/policy.go
++++ b/dns/policy.go
+@@ -7,6 +7,9 @@ import (
+ 
+ type dnsPolicy interface {
+ 	Match(domain string) []dnsClient
++	// forEachClient calls fn for the servers of the policy; one that serves
++	// several domains may come more than once.
++	forEachClient(fn func(dnsClient))
+ }
+ 
+ type domainTriePolicy struct {
+@@ -21,6 +24,15 @@ func (p domainTriePolicy) Match(domain string) []dnsClient {
+ 	return nil
+ }
+ 
++func (p domainTriePolicy) forEachClient(fn func(dnsClient)) {
++	p.DomainTrie.Foreach(func(_ string, clients []dnsClient) bool {
++		for _, c := range clients {
++			fn(c)
++		}
++		return true
++	})
++}
++
+ type domainMatcherPolicy struct {
+ 	matcher    C.DomainMatcher
+ 	dnsClients []dnsClient
+@@ -32,3 +44,9 @@ func (p domainMatcherPolicy) Match(domain string) []dnsClient {
+ 	}
+ 	return nil
+ }
++
++func (p domainMatcherPolicy) forEachClient(fn func(dnsClient)) {
++	for _, c := range p.dnsClients {
++		fn(c)
++	}
++}
+diff --git a/dns/reset_policy_test.go b/dns/reset_policy_test.go
+new file mode 100644
+index 00000000..96442adc
+--- /dev/null
++++ b/dns/reset_policy_test.go
+@@ -0,0 +1,173 @@
++package dns
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/component/trie"
++
++	D "github.com/miekg/dns"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// roamingUpstream keeps one connection, as DoH and DoQ do. After roam (the
++// network changed) the connection answers nothing until it is reset.
++type roamingUpstream struct {
++	mu      sync.Mutex
++	conn    *roamingConn
++	resets  int
++	queries chan struct{}
++}
++
++type roamingConn struct {
++	dead   bool
++	closed chan struct{}
++}
++
++func newRoamingUpstream() *roamingUpstream {
++	return &roamingUpstream{conn: &roamingConn{closed: make(chan struct{})}, queries: make(chan struct{}, 64)}
++}
++
++func (u *roamingUpstream) roam() {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	u.conn.dead = true
++}
++
++func (u *roamingUpstream) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, error) {
++	u.mu.Lock()
++	conn, dead := u.conn, u.conn.dead
++	u.mu.Unlock()
++	u.queries <- struct{}{}
++	if !dead {
++		return expiredAnswer(m, freshIP), nil
++	}
++	select {
++	case <-conn.closed:
++		return nil, errors.New("connection closed")
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++func (u *roamingUpstream) Address() string { return "roaming" }
++
++func (u *roamingUpstream) ResetConnection() {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	u.resets++
++	close(u.conn.closed)
++	u.conn = &roamingConn{closed: make(chan struct{})}
++}
++
++func (u *roamingUpstream) resetCount() int {
++	u.mu.Lock()
++	defer u.mu.Unlock()
++	return u.resets
++}
++
++func resetQuery() *D.Msg {
++	m := new(D.Msg)
++	m.SetQuestion("stale.example.", D.TypeA)
++	return m
++}
++
++type anyDomain struct{}
++
++func (anyDomain) MatchDomain(string) bool { return true }
++
++func triePolicyOf(t *testing.T, domain string, clients ...dnsClient) dnsPolicy {
++	t.Helper()
++	tr := trie.New[[]dnsClient]()
++	require.NoError(t, tr.Insert(domain, clients))
++	tr.Optimize()
++	return domainTriePolicy{tr}
++}
++
++// The servers of nameserver-policy and proxy-server-nameserver-policy are on
++// the old network as well after a network change: a query that waits on them is
++// dropped, and the next one goes out on a new connection.
++func TestResetConnectionResetsPolicyServers(t *testing.T) {
++	const domain = "stale.example"
++	for _, tc := range []struct {
++		name   string
++		policy func(c dnsClient) dnsPolicy
++		proxy  bool
++	}{
++		{"nameserver-policy, domain", func(c dnsClient) dnsPolicy { return triePolicyOf(t, domain, c) }, false},
++		{"nameserver-policy, wildcard", func(c dnsClient) dnsPolicy { return triePolicyOf(t, "+.example", c) }, false},
++		{"nameserver-policy, rule-set or geosite", func(c dnsClient) dnsPolicy { return domainMatcherPolicy{anyDomain{}, []dnsClient{c}} }, false},
++		{"proxy-server-nameserver-policy", func(c dnsClient) dnsPolicy { return triePolicyOf(t, domain, c) }, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			upstream := newRoamingUpstream()
++			withPolicy := NewResolverFromClient(&expiredUpstream{})
++			withPolicy.policy = []dnsPolicy{tc.policy(upstream)}
++			rs := Resolvers{Resolver: withPolicy}
++			if tc.proxy {
++				rs = Resolvers{Resolver: NewResolverFromClient(&expiredUpstream{}), ProxyResolver: withPolicy}
++			}
++
++			upstream.roam()
++			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++			defer cancel()
++			var wg sync.WaitGroup
++			for i := 0; i < 8; i++ { // lookups in flight on the old network
++				wg.Add(1)
++				go func() {
++					defer wg.Done()
++					_, _ = withPolicy.ExchangeContext(ctx, resetQuery())
++				}()
++			}
++			defer func() { cancel(); wg.Wait() }()
++			<-upstream.queries
++
++			rs.ResetConnection()
++
++			after, stop := context.WithTimeout(context.Background(), 2*time.Second)
++			defer stop()
++			msg, err := withPolicy.ExchangeContext(after, resetQuery())
++			require.NoError(t, err, "a query after the change still waits on the old connection")
++			assert.Equal(t, freshIP, msgToIP(msg)[0])
++			assert.Equal(t, 1, upstream.resetCount())
++		})
++	}
++}
++
++// The same for the resolvers NewResolver builds from a configuration, with the
++// connections an idle DoT client keeps.
++func TestResetConnectionClosesPolicyConnections(t *testing.T) {
++	server := func(addr string) []NameServer { return []NameServer{{Net: "tls", Addr: addr}} }
++	rs := NewResolver(Config{
++		Main:              server("192.0.2.1:853"),
++		Default:           server("192.0.2.2:853"),
++		ProxyServer:       server("192.0.2.3:853"),
++		Policy:            []Policy{{Domain: "+.example.com", NameServers: server("192.0.2.4:853")}, {Matcher: anyDomain{}, NameServers: server("192.0.2.5:853")}},
++		ProxyServerPolicy: []Policy{{Domain: "proxy.example.com", NameServers: server("192.0.2.6:853")}},
++	})
++	var peers []net.Conn
++	for _, clients := range [][]dnsClient{
++		rs.Resolver.main, rs.defaultResolver.main, rs.ProxyResolver.main,
++		rs.policy[0].Match("www.example.com"), rs.policy[1].Match("example.net"), rs.ProxyResolver.policy[0].Match("proxy.example.com"),
++	} {
++		require.Len(t, clients, 1)
++		dot := clients[0].(*dnsOverTLS)
++		conn, peer := net.Pipe()
++		defer peer.Close()
++		dot.connections.PushBack(conn)
++		peers = append(peers, peer)
++	}
++
++	rs.ResetConnection()
++
++	for i, peer := range peers {
++		_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
++		_, err := peer.Read(make([]byte, 1))
++		assert.ErrorContains(t, err, "EOF", "server %d keeps its connection", i)
++	}
++}
+diff --git a/dns/resolver.go b/dns/resolver.go
+index 1514bcb1..e02bb695 100644
+--- a/dns/resolver.go
++++ b/dns/resolver.go
+@@ -434,20 +434,36 @@ func (r *Resolver) ClearCache() {
+ }
+ 
+ func (r *Resolver) ResetConnection() {
++	r.resetConnection(map[dnsClient]struct{}{})
++}
++
++// resetConnection is ResetConnection that leaves out the clients in done and
++// adds those it resets: resolvers and policies share the client of a server, and
++// a second reset would only close the connection a new query has just made.
++func (r *Resolver) resetConnection(done map[dnsClient]struct{}) {
+ 	if r != nil {
++		reset := func(c dnsClient) {
++			c = unwrapClient(c)
++			if _, ok := done[c]; ok {
++				return
++			}
++			done[c] = struct{}{}
++			c.ResetConnection()
++		}
+ 		// The network changed: lookups still in flight went out on the old network and may never be
+ 		// answered. Forget them before resetting the clients, which can block (DoH waits for clientMu),
+ 		// so new requests start a fresh lookup right away instead of joining the old ones.
+ 		r.group.Reset()
+ 		for _, c := range r.main {
+-			c.ResetConnection()
++			reset(c)
+ 		}
+ 		for _, c := range r.fallback {
+-			c.ResetConnection()
++			reset(c)
+ 		}
+-		if dr := r.defaultResolver; dr != nil {
+-			dr.ResetConnection()
++		for _, p := range r.policy {
++			p.forEachClient(reset)
+ 		}
++		r.defaultResolver.resetConnection(done)
+ 		// Forget them again after: a lookup that started while the clients were being reset may be using
+ 		// a connection from before the change, and requests made after ResetConnection must not join it.
+ 		r.group.Reset()
+@@ -559,9 +575,10 @@ func (rs Resolvers) ClearCache() {
+ }
+ 
+ func (rs Resolvers) ResetConnection() {
+-	rs.Resolver.ResetConnection()
+-	rs.ProxyResolver.ResetConnection()
+-	rs.DirectResolver.ResetConnection()
++	done := map[dnsClient]struct{}{}
++	rs.Resolver.resetConnection(done)
++	rs.ProxyResolver.resetConnection(done)
++	rs.DirectResolver.resetConnection(done)
+ }
+ 
+ func NewResolverFromClient(client dnsClient) *Resolver {
+diff --git a/dns/util.go b/dns/util.go
+index 0a0c6e48..7da822ac 100644
+--- a/dns/util.go
++++ b/dns/util.go
+@@ -147,16 +147,21 @@ func transform(servers []NameServer, resolver resolver.Resolver) []dnsClient {
+ // client, then re-wraps it according to params. Passing a raw client is fine (the
+ // peel is a no-op), which lets a shared raw transport be re-wrapped per name server.
+ func rewrapClient(c dnsClient, params map[string]string) dnsClient {
++	c = unwrapClient(c)
++	c = wrapClientWithEdns0Subnet(c, params)
++	c = wrapClientWithDisableTypes(c, params)
++	return c
++}
++
++// unwrapClient returns the raw transport client below the wrapper layers of c.
++func unwrapClient(c dnsClient) dnsClient {
+ 	for {
+ 		u, ok := c.(interface{ Unwrap() dnsClient })
+ 		if !ok {
+-			break
++			return c
+ 		}
+ 		c = u.Unwrap()
+ 	}
+-	c = wrapClientWithEdns0Subnet(c, params)
+-	c = wrapClientWithDisableTypes(c, params)
+-	return c
+ }
+ 
+ // isWrapperOnlyParam reports whether a param only affects the wrapper layer and not

@@ -1488,6 +1488,25 @@ Tests: `TestServerSecondDownloadRefused`, `TestServerConcurrentDownloads`,
 25.7.25 and 26.11.9 as clients of the core's inbound in packet-up, stream-up and stream-one. mihomo:
 none claimed; the code is the same in v1.19.36. Delete when it is fixed there.
 
+### 0065 DNS: a network change resets every client
+
+`ResetConnection` (called when the default interface changes and on a reload) reached `nameserver`,
+`fallback` and `default-nameserver` only. The servers of `nameserver-policy` and
+`proxy-server-nameserver-policy` kept their DoH, DoT and DoQ connections from the old network, and
+queries hung on them until the timeout.
+
+- The servers of the policies are reset too. One shared by several resolvers or policies is reset once.
+- DoT closes a connection whose query began before the reset and was answered after it; before, it went
+  back among the idle ones, where the reset no longer saw it.
+- The servers got over DHCP are read under the lock.
+
+From [Citrus](https://github.com/getmikan/Citrus) (61339a59, 916b393e, 472d4c39, GPL-3.0). No option or
+default changes.
+
+Tests: `TestResetConnectionResetsPolicyServers`, `TestResetConnectionClosesPolicyConnections`,
+`TestDoTConnectionFromBeforeResetIsNotKept`. mihomo: none claimed; the code is the same in v1.19.36.
+Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

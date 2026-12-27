@@ -1,0 +1,263 @@
+SlothClash core patch 0063: queue and health check history without races.
+
+common/queue read the length of the queue before it took the lock: a data race
+in Pop and Last, and a panic when another Pop took the last item in between.
+URLTest added a result to the history and cut it back in separate steps, so a
+reader could see more results than the limit.
+
+- Pop and Last check the length under the lock.
+- PutBounded appends and drops the surplus in one step; URLTest uses it.
+
+The queue part is from Rerowros/veles 02c91175 (v1.19.34-veles.8, GPL-3.0).
+
+diff --git a/adapter/adapter.go b/adapter/adapter.go
+index 8ad26e96..c48ba221 100644
+--- a/adapter/adapter.go
++++ b/adapter/adapter.go
+@@ -186,10 +186,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 		}
+ 
+ 		p.alive.Store(alive)
+-		p.history.Put(record)
+-		if p.history.Len() > defaultHistoriesNum {
+-			p.history.Pop()
+-		}
++		p.history.PutBounded(record, defaultHistoriesNum) // SlothClash core patch 0063
+ 
+ 		state, _ := p.extra.LoadOrStoreFn(url, func() *internalProxyState {
+ 			return &internalProxyState{
+@@ -204,11 +201,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
+ 		}
+ 
+ 		state.alive.Store(alive)
+-		state.history.Put(record)
+-		if state.history.Len() > defaultHistoriesNum {
+-			state.history.Pop()
+-		}
+-
++		state.history.PutBounded(record, defaultHistoriesNum)
+ 	}()
+ 
+ 	if check, ok := parseTransferCheck(url); ok { // SlothClash core patch 0049
+diff --git a/adapter/history_test.go b/adapter/history_test.go
+new file mode 100644
+index 00000000..13852e9d
+--- /dev/null
++++ b/adapter/history_test.go
+@@ -0,0 +1,56 @@
++package adapter
++
++import (
++	"context"
++	"os"
++	"sync"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter/outbound"
++
++	"github.com/stretchr/testify/assert"
++)
++
++// SlothClash core patch 0063: health checks of one proxy that end together
++// never show a longer history than the limit.
++func TestURLTestHistoryBounded(t *testing.T) {
++	const url = "https://example.com/"
++	p := NewProxy(writeFails{outbound.NewDirect(), os.ErrDeadlineExceeded})
++
++	stop := make(chan struct{})
++	var reader, checks sync.WaitGroup
++	reader.Add(1)
++	go func() {
++		defer reader.Done()
++		for {
++			select {
++			case <-stop:
++				return
++			default:
++			}
++			if n := len(p.DelayHistory()); n > defaultHistoriesNum {
++				t.Errorf("history of %d", n)
++				return
++			}
++			if n := len(p.DelayHistoryForTestUrl(url)); n > defaultHistoriesNum {
++				t.Errorf("history of %d for the url", n)
++				return
++			}
++			p.LastDelayForTestUrl(url)
++		}
++	}()
++	for i := 0; i < 8; i++ {
++		checks.Add(1)
++		go func() {
++			defer checks.Done()
++			for j := 0; j < 25; j++ {
++				_, _ = p.URLTest(context.Background(), url, nil)
++			}
++		}()
++	}
++	checks.Wait()
++	close(stop)
++	reader.Wait()
++	assert.Len(t, p.DelayHistory(), defaultHistoriesNum)
++	assert.Len(t, p.DelayHistoryForTestUrl(url), defaultHistoriesNum)
++}
+diff --git a/common/queue/queue.go b/common/queue/queue.go
+index c3284204..26c8920b 100644
+--- a/common/queue/queue.go
++++ b/common/queue/queue.go
+@@ -23,27 +23,41 @@ func (q *Queue[T]) Put(items ...T) {
+ 
+ // Pop returns the head of items.
+ func (q *Queue[T]) Pop() (head T) {
++	q.lock.Lock()
++	defer q.lock.Unlock()
+ 	if len(q.items) == 0 {
+ 		return
+ 	}
+ 
+-	q.lock.Lock()
+ 	head = q.items[0]
+ 	q.items = q.items[1:]
+-	q.lock.Unlock()
+ 	return head
+ }
+ 
+ // Last returns the last of item.
+ func (q *Queue[T]) Last() (last T) {
++	q.lock.RLock()
++	defer q.lock.RUnlock()
+ 	if len(q.items) == 0 {
+ 		return
+ 	}
+ 
+-	q.lock.RLock()
+-	last = q.items[len(q.items)-1]
+-	q.lock.RUnlock()
+-	return last
++	return q.items[len(q.items)-1]
++}
++
++// PutBounded appends item and drops the oldest ones beyond limit in one step,
++// so that no reader sees more than limit items.
++func (q *Queue[T]) PutBounded(item T, limit int) {
++	q.lock.Lock()
++	defer q.lock.Unlock()
++
++	if limit < 0 {
++		limit = 0
++	}
++	q.items = append(q.items, item)
++	if extra := len(q.items) - limit; extra > 0 {
++		q.items = q.items[extra:]
++	}
+ }
+ 
+ // Copy get the copy of queue.
+diff --git a/common/queue/queue_race_test.go b/common/queue/queue_race_test.go
+new file mode 100644
+index 00000000..bfb12c63
+--- /dev/null
++++ b/common/queue/queue_race_test.go
+@@ -0,0 +1,102 @@
++package queue
++
++import (
++	"sync"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++// SlothClash core patch 0063. Vanilla reads the length before it takes the lock:
++// a data race, and a panic when another Pop took the last item in between.
++func TestPopLastConcurrent(t *testing.T) {
++	const rounds, workers = 2000, 8
++	q := New[int](1)
++	for i := 0; i < rounds; i++ {
++		q.Put(1)
++		start := make(chan struct{})
++		var popped [workers]int
++		var wg sync.WaitGroup
++		for w := 0; w < workers; w++ {
++			w := w
++			wg.Add(2)
++			go func() {
++				defer wg.Done()
++				<-start
++				popped[w] = q.Pop()
++			}()
++			go func() {
++				defer wg.Done()
++				<-start
++				if last := q.Last(); last != 0 && last != 1 {
++					t.Errorf("Last returned %d", last)
++				}
++			}()
++		}
++		close(start)
++		wg.Wait()
++		sum := 0
++		for _, v := range popped {
++			sum += v
++		}
++		if sum != 1 || q.Len() != 0 {
++			t.Fatalf("round %d: the item was popped %d times, %d left", i, sum, q.Len())
++		}
++	}
++}
++
++func TestPutBounded(t *testing.T) {
++	q := New[int](3)
++	for i := 1; i <= 5; i++ {
++		q.PutBounded(i, 3)
++	}
++	assert.Equal(t, []int{3, 4, 5}, q.Copy())
++	assert.Equal(t, 5, q.Last())
++
++	q.PutBounded(6, 1) // a smaller limit drops all the surplus
++	assert.Equal(t, []int{6}, q.Copy())
++	q.PutBounded(7, 0)
++	assert.Empty(t, q.Copy())
++	q.PutBounded(8, -1)
++	assert.Empty(t, q.Copy())
++}
++
++// No reader sees more than the limit, and nothing newer than the kept items is lost.
++func TestPutBoundedConcurrent(t *testing.T) {
++	const limit, writers, puts = 10, 8, 2000
++	q := New[int](limit)
++	stop := make(chan struct{})
++	var readers, wg sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		readers.Add(1)
++		go func() {
++			defer readers.Done()
++			for {
++				select {
++				case <-stop:
++					return
++				default:
++				}
++				if n := len(q.Copy()); n > limit {
++					t.Errorf("a reader saw %d items", n)
++					return
++				}
++				q.Last()
++			}
++		}()
++	}
++	for w := 0; w < writers; w++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for i := 1; i <= puts; i++ {
++				q.PutBounded(i, limit)
++			}
++		}()
++	}
++	wg.Wait()
++	close(stop)
++	readers.Wait()
++	assert.EqualValues(t, limit, q.Len())
++	assert.Equal(t, puts, q.Last())
++}

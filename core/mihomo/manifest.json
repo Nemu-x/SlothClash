@@ -263,6 +263,10 @@
     {
       "file": "0062-sudoku-http-mask-connections.patch",
       "sha256": "87b1691ca489ca111ad280af4f4c9fea923e6840ddaba23da76d4336cdc45e9f"
+    },
+    {
+      "file": "0063-health-check-history.patch",
+      "sha256": "8cfd9e99834c05fbb7ec57b450243f43d1a292d57cec065c6a043d2089ca1217"
     }
   ],
   "assets": {

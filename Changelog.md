@@ -1,4 +1,4 @@
-## Sloth Clash desktop `1.1.0` — 2026-12-26
+## Sloth Clash desktop `1.1.0` — 2026-12-29
 
 > ℹ️ **You may be asked once to reinstall the helper service** after this update: the core changed. On Windows the installer handles it; on macOS and Linux click the banner and accept the prompt.
 
@@ -38,6 +38,11 @@
 **🔒 Privacy**
 - Download errors no longer show the subscription address.
 - Redirects of a provider to another site no longer carry the subscription address or its tokens.
+
+**🩹 Connection fixes**
+- After a network change, for example from Wi-Fi to a cable, the servers of `nameserver-policy` and `proxy-server-nameserver-policy` no longer hang on connections of the old network.
+- XHTTP packet-up: when a part of the upload is lost on the way, the connection now ends after 30 seconds without data instead of hanging.
+- VLESS Encryption with 0-RTT on macOS and Linux: the first connections after the computer wakes up no longer fail because of an expired ticket.
 
 **📌 Known limitations**
 - Windows on ARM64: the app is native, the core inside it is the x64 build and runs through the x64 emulation of Windows 11, as in 1.0.0.
@@ -79,6 +84,11 @@
 **🔒 Приватность**
 - В ошибках загрузки больше не видно адреса подписки.
 - Перенаправление провайдера на другой сайт больше не передаёт туда адрес подписки и её токены.
+
+**🩹 Исправления соединений**
+- После смены сети, например с Wi-Fi на кабель, серверы из `nameserver-policy` и `proxy-server-nameserver-policy` больше не зависают на соединениях старой сети.
+- XHTTP packet-up: если часть отправки потерялась по дороге, соединение завершается через 30 секунд без данных, а не висит.
+- VLESS Encryption с 0-RTT на macOS и Linux: первые соединения после выхода компьютера из сна больше не срываются из-за просроченного билета.
 
 **📌 Известные ограничения**
 - Windows на ARM64: приложение нативное, а ядро внутри него собрано для x64 и работает через эмуляцию x64 в Windows 11, как и в 1.0.0.

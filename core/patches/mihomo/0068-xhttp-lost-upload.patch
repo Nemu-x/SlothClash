@@ -1,0 +1,270 @@
+SlothClash core patch 0068: a lost packet-up upload ends the connection.
+
+When a POST failed on the way, only the next Write returned the error. An
+application that had sent its request and waited for the answer never wrote
+again, and the server waited for the missing part, so both hung for good. After
+a lost upload a Read that gets nothing for 30 seconds now fails.
+
+From getmikan/Citrus (a4a1c43f, GPL-3.0), fitted to the writer of 0037.
+
+diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
+index 32f075bf..ab59d243 100644
+--- a/transport/xhttp/client.go
++++ b/transport/xhttp/client.go
+@@ -65,6 +65,10 @@ type TransportMaker func() http.RoundTripper
+ // each response there, as Citrus does.
+ var packetUpMaxInFlight = 8
+ 
++// lostUploadTimeout is how long a packet-up connection waits for more data
++// from the server after one of its uploads failed (SlothClash core patch 0068).
++var lostUploadTimeout = 30 * time.Second
++
+ type PacketUpWriter struct {
+ 	ctx                  context.Context
+ 	cancel               context.CancelCauseFunc
+@@ -84,6 +88,8 @@ type PacketUpWriter struct {
+ 	// unanswered is the seq window (0037): the request with seq N holds
+ 	// unanswered[N%len] until its response, so seq N+len waits for it.
+ 	unanswered []chan struct{}
++
++	onLost func() // called when an upload failed: the server never gets the rest of the stream (0068)
+ }
+ 
+ func newPacketUpWriter(parent context.Context, cfg *Config, scMaxEachPostBytes int, scMinPostsIntervalMs Range,
+@@ -182,10 +188,18 @@ func (c *PacketUpWriter) flushLocked() {
+ 	c.lastSend = time.Now()
+ 	if err != nil {
+ 		c.flushErr = err
++		c.uploadLost()
+ 		return
+ 	}
+ }
+ 
++// uploadLost reports a lost upload to the reader, unless Close came first.
++func (c *PacketUpWriter) uploadLost() {
++	if c.onLost != nil && !errors.Is(context.Cause(c.ctx), net.ErrClosed) {
++		c.onLost()
++	}
++}
++
+ // send starts the upload request for b and returns once its headers are
+ // written, without waiting for the body or the response. It first waits for
+ // the response of the request packetUpMaxInFlight seqs back. The caller holds
+@@ -219,6 +233,7 @@ func (c *PacketUpWriter) send(b []byte) error {
+ 			// A lost upload breaks the stream: fail the next Write, as the
+ 			// failed request did before, and abort the other requests.
+ 			c.cancel(err)
++			c.uploadLost()
+ 		}
+ 	}()
+ 
+@@ -756,6 +771,10 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
+ 	stop := contextutils.AfterFunc(ctx, reqCancel) // temporarily connect ctx with reqCtx when dialing
+ 	defer stop()                                   // disconnect ctx with reqCtx after dialing
+ 
++	wrc := NewWaitReadCloser()
++	download := &lostUploadReader{ReadCloser: wrc, timeout: lostUploadTimeout, abort: reqCancel}
++	writer.onLost = download.uploadLost
++
+ 	addrCtx := httputils.NewAddrContext(&conn.NetAddr, reqCtx)
+ 	downloadCtx := httptrace.WithClientTrace(addrCtx, &httptrace.ClientTrace{
+ 		GotConn: func(info httptrace.GotConnInfo) {
+@@ -786,8 +805,6 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
+ 	}
+ 	downloadReq.Host = downloadCfg.Host
+ 
+-	wrc := NewWaitReadCloser()
+-
+ 	go func() {
+ 		resp, err := downloadTransport.RoundTrip(downloadReq)
+ 		if err != nil {
+@@ -812,7 +829,7 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
+ 		return nil, err
+ 	}
+ 
+-	conn.reader = wrc
++	conn.reader = download
+ 	conn.onClose = func() {
+ 		// uploadTransport already closed by writer
+ 		httputils.CloseTransport(downloadTransport)
+@@ -822,6 +839,55 @@ func (c *Client) DialPacketUp(ctx context.Context) (net.Conn, error) {
+ 	return conn, nil
+ }
+ 
++// lostUploadReader is the download of a packet-up connection. Once an upload is
++// lost the server waits for it forever, and so would a reader that waits for the
++// answer. The download itself still works and may bring what the server had to
++// send before, so only a Read that gets nothing for lostUploadTimeout ends it.
++type lostUploadReader struct {
++	io.ReadCloser
++	timeout time.Duration
++	abort   func()
++
++	mu      sync.Mutex
++	lost    bool
++	reading bool
++	timer   *time.Timer
++}
++
++func (r *lostUploadReader) Read(b []byte) (int, error) {
++	r.mu.Lock()
++	r.reading = true
++	r.armLocked()
++	r.mu.Unlock()
++
++	n, err := r.ReadCloser.Read(b)
++
++	r.mu.Lock()
++	r.reading = false
++	if r.timer != nil {
++		r.timer.Stop()
++		r.timer = nil
++	}
++	r.mu.Unlock()
++	return n, err
++}
++
++// uploadLost is PacketUpWriter.onLost.
++func (r *lostUploadReader) uploadLost() {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if !r.lost {
++		r.lost = true
++		r.armLocked()
++	}
++}
++
++func (r *lostUploadReader) armLocked() {
++	if r.lost && r.reading {
++		r.timer = time.AfterFunc(r.timeout, r.abort)
++	}
++}
++
+ // WaitReadCloser is an io.ReadCloser that blocks on Read() until the underlying
+ // ReadCloser is provided via Set(). This enables returning a reader immediately
+ // while the actual HTTP response body is obtained asynchronously in a goroutine,
+diff --git a/transport/xhttp/lost_upload_test.go b/transport/xhttp/lost_upload_test.go
+new file mode 100644
+index 00000000..ee9e4898
+--- /dev/null
++++ b/transport/xhttp/lost_upload_test.go
+@@ -0,0 +1,119 @@
++package xhttp
++
++import (
++	"context"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// lostUploadServer answers the download of a packet-up session with what
++// download writes and keeps it open; every upload is lost on the way (a CDN
++// answers 502), so the server never gets that part of the stream.
++func lostUploadServer(t *testing.T, download func(w io.Writer, done <-chan struct{})) *Client {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	protocols := new(http.Protocols)
++	protocols.SetUnencryptedHTTP2(true)
++	server := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != http.MethodGet {
++			_, _ = io.Copy(io.Discard, r.Body)
++			w.WriteHeader(http.StatusBadGateway)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++		w.(http.Flusher).Flush()
++		if download != nil {
++			download(flushWriter{w}, r.Context().Done())
++		}
++		<-r.Context().Done()
++	})}
++	go func() { _ = server.Serve(ln) }()
++	client, err := NewClient(&Config{Host: "example.com", Path: "/xhttp", Mode: "packet-up"}, func() http.RoundTripper {
++		return NewTransport(func(ctx context.Context) (net.Conn, error) {
++			return new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
++		}, func(_ context.Context, c net.Conn, _ bool) (net.Conn, error) { return c, nil }, nil, []string{"h2"}, 0, 0)
++	}, nil, false)
++	require.NoError(t, err)
++	t.Cleanup(func() {
++		_ = client.Close()
++		_ = server.Close()
++	})
++	return client
++}
++
++func setLostUploadTimeout(t *testing.T, d time.Duration) {
++	old := lostUploadTimeout
++	lostUploadTimeout = d
++	t.Cleanup(func() { lostUploadTimeout = old })
++}
++
++type flushWriter struct{ w http.ResponseWriter }
++
++func (f flushWriter) Write(b []byte) (int, error) {
++	n, err := f.w.Write(b)
++	f.w.(http.Flusher).Flush()
++	return n, err
++}
++
++// An application that has sent its request only waits for the answer. When the
++// request is lost the server waits for it as well, so nobody would ever end
++// the connection.
++func TestPacketUpLostUploadEndsTheRead(t *testing.T) {
++	setLostUploadTimeout(t, 200*time.Millisecond)
++	client := lostUploadServer(t, nil)
++	conn, err := client.Dial(context.Background())
++	require.NoError(t, err)
++	defer conn.Close()
++	_, err = conn.Write([]byte("request"))
++	require.NoError(t, err)
++
++	read := make(chan error, 1)
++	go func() {
++		_, err := conn.Read(make([]byte, 1))
++		read <- err
++	}()
++	select {
++	case err := <-read:
++		assert.Error(t, err)
++	case <-time.After(lostUploadTimeout + 10*time.Second):
++		t.Fatal("the read still waits for an answer to a lost request")
++	}
++}
++
++// The download still delivers what the server sends after an upload was lost,
++// for as long as something comes, and a pause of the reader does not count.
++func TestPacketUpLostUploadKeepsTheDownload(t *testing.T) {
++	const timeout = time.Second
++	setLostUploadTimeout(t, timeout)
++	client := lostUploadServer(t, func(w io.Writer, done <-chan struct{}) {
++		for i := 0; i < 15; i++ { // 3 s in all, the pauses well within the timeout
++			select {
++			case <-done:
++				return
++			case <-time.After(timeout / 5):
++			}
++			_, _ = w.Write([]byte("x"))
++		}
++	})
++	conn, err := client.Dial(context.Background())
++	require.NoError(t, err)
++	defer conn.Close()
++	_, err = conn.Write([]byte("request"))
++	require.NoError(t, err)
++
++	buf := make([]byte, 15)
++	_, err = io.ReadFull(conn, buf[:3])
++	require.NoError(t, err)
++	time.Sleep(timeout * 3 / 2) // the application is busy
++	_, err = io.ReadFull(conn, buf[3:])
++	require.NoError(t, err)
++	_, err = conn.Read(buf)
++	assert.Error(t, err)
++}

@@ -1530,6 +1530,19 @@ From [Citrus](https://github.com/getmikan/Citrus) (3db2cf55, GPL-3.0).
 Tests: `TestTicketExpiresByWallClock` (fails on v1.19.36). mihomo: none claimed. Delete when it is fixed
 there.
 
+### 0068 XHTTP packet-up: a lost upload ends the connection
+
+When an upload request failed on the way (a CDN answered 502, for example), only the next `Write`
+returned the error. An application that had sent its request and waited for the answer never wrote
+again, and the server waited for the missing part, so both hung for good. After a lost upload a `Read`
+that gets nothing for 30 seconds now fails. The download goes on for as long as something comes, and a
+pause of the reader does not count.
+
+From [Citrus](https://github.com/getmikan/Citrus) (a4a1c43f, GPL-3.0), fitted to the writer of 0037.
+
+Tests: `TestPacketUpLostUploadEndsTheRead` (hangs on v1.19.36), `TestPacketUpLostUploadKeepsTheDownload`.
+mihomo: none claimed. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

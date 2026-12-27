@@ -1519,6 +1519,17 @@ The errors are from [Citrus](https://github.com/getmikan/Citrus) (bff12aca, GPL-
 Tests: `TestFailedConnectionsNameTheProxyOfLoadBalance` (TCP and UDP, nested groups, deferred
 handshake). Goes with 0048.
 
+### 0067 VLESS Encryption: the 0-RTT ticket ends by the wall clock
+
+The client compared the end of a ticket with the monotonic clock, which stops while a device sleeps on
+Linux, Android and macOS. After the sleep it took a ticket for valid that the server had dropped, and
+the first connections failed. The end is now kept as wall clock time, as on the server.
+
+From [Citrus](https://github.com/getmikan/Citrus) (3db2cf55, GPL-3.0).
+
+Tests: `TestTicketExpiresByWallClock` (fails on v1.19.36). mihomo: none claimed. Delete when it is fixed
+there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

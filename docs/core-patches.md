@@ -1455,6 +1455,23 @@ answer to probes. No option, default or wire format changes.
 Tests: `transport/sudoku/tsudoku` and its `httpht`. mihomo: none claimed; the code is the same in
 v1.19.36. Delete when it is fixed there.
 
+### 0063 Health check history without races
+
+`common/queue` read the length of the queue before it took the lock. That is a data race in `Pop` and
+`Last`, and a panic when another `Pop` took the last item in between (the health checks themselves
+only pop above ten entries, so there it stayed a race). `URLTest` added a result to the history and cut
+it back in separate steps, so a reader could see more results than the limit of 10.
+
+- `Pop` and `Last` check the length under the lock.
+- `PutBounded` appends a result and drops the surplus in one step; `URLTest` uses it for both histories.
+
+The queue part is from [Rerowros/veles](https://github.com/Rerowros/veles) 02c91175
+(v1.19.34-veles.8, GPL-3.0).
+
+Tests: `TestPopLastConcurrent` (panics or reports a race without the change), `TestPutBounded`,
+`TestPutBoundedConcurrent`, `TestURLTestHistoryBounded`. mihomo: none claimed; the code is the same in
+v1.19.36. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

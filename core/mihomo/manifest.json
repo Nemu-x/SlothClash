@@ -267,6 +267,10 @@
     {
       "file": "0063-health-check-history.patch",
       "sha256": "8cfd9e99834c05fbb7ec57b450243f43d1a292d57cec065c6a043d2089ca1217"
+    },
+    {
+      "file": "0064-xhttp-one-download.patch",
+      "sha256": "42021bcca2238c9f7f5ba01d5a9ecfe90d20f93059461e71d72608cb2417f106"
     }
   ],
   "assets": {

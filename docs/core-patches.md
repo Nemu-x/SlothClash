@@ -1507,6 +1507,18 @@ Tests: `TestResetConnectionResetsPolicyServers`, `TestResetConnectionClosesPolic
 `TestDoTConnectionFromBeforeResetIsNotKept`. mihomo: none claimed; the code is the same in v1.19.36.
 Delete when it is fixed there.
 
+### 0066 Failed connections: the proxy of a load-balance group
+
+The history of 0048 asked a `load-balance` group after the dial which proxy it uses, and a round-robin
+group names the next one then, so the Failed tab could blame a proxy that was never tried. The error of
+the dial now carries the proxy the group had picked (`constant.GroupDialError`), and a connection that
+fails in a deferred handshake its chain (`constant.ConnError`). The text of the errors is unchanged.
+
+The errors are from [Citrus](https://github.com/getmikan/Citrus) (bff12aca, GPL-3.0), fitted to 0048.
+
+Tests: `TestFailedConnectionsNameTheProxyOfLoadBalance` (TCP and UDP, nested groups, deferred
+handshake). Goes with 0048.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

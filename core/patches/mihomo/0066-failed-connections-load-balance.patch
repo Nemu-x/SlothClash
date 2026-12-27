@@ -1,0 +1,293 @@
+SlothClash core patch 0066: failed connections name the right proxy.
+
+The history of failed connections (0048) asked a load-balance group after the
+dial which proxy it uses, and a round-robin group names the next one then. The
+error of the dial now carries the proxy, and a connection that fails in a
+deferred handshake its chain.
+
+The errors are from getmikan/Citrus (bff12aca, GPL-3.0), fitted to 0048.
+
+diff --git a/adapter/outboundgroup/loadbalance.go b/adapter/outboundgroup/loadbalance.go
+index e6439042..8f8bc8d1 100644
+--- a/adapter/outboundgroup/loadbalance.go
++++ b/adapter/outboundgroup/loadbalance.go
+@@ -127,6 +127,7 @@ func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c
+ 		c.AppendToChains(lb)
+ 	} else {
+ 		lb.onDialFailed(proxy.Type(), err, lb.healthCheck)
++		err = &C.GroupDialError{Group: lb.Name(), Proxy: proxy, Err: err}
+ 	}
+ 
+ 	if N.NeedHandshake(c) {
+@@ -144,14 +145,13 @@ func (lb *LoadBalance) DialContext(ctx context.Context, metadata *C.Metadata) (c
+ 
+ // ListenPacketContext implements C.ProxyAdapter
+ func (lb *LoadBalance) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (pc C.PacketConn, err error) {
+-	defer func() {
+-		if err == nil {
+-			pc.AppendToChains(lb)
+-		}
+-	}()
+-
+ 	proxy := lb.Unwrap(metadata, true)
+-	return proxy.ListenPacketContext(ctx, metadata)
++	pc, err = proxy.ListenPacketContext(ctx, metadata)
++	if err != nil {
++		return nil, &C.GroupDialError{Group: lb.Name(), Proxy: proxy, Err: err}
++	}
++	pc.AppendToChains(lb)
++	return pc, nil
+ }
+ 
+ // SupportUDP implements C.ProxyAdapter
+diff --git a/constant/dial_error.go b/constant/dial_error.go
+new file mode 100644
+index 00000000..b27a064b
+--- /dev/null
++++ b/constant/dial_error.go
+@@ -0,0 +1,38 @@
++package constant
++
++import "errors"
++
++// GroupDialError is a failed dial of a group that picks a proxy anew for every
++// connection. It keeps the proxy: asking the group again names another one.
++type GroupDialError struct {
++	Group string // name of the group
++	Proxy Proxy  // the one it had picked
++	Err   error
++}
++
++func (e *GroupDialError) Error() string { return e.Err.Error() }
++func (e *GroupDialError) Unwrap() error { return e.Err }
++
++// PickedBy returns the proxy group had picked for the dial that failed with
++// err, or nil when err does not tell.
++func PickedBy(err error, group string) Proxy {
++	var e *GroupDialError
++	for errors.As(err, &e) {
++		if e.Group == group {
++			return e.Proxy
++		}
++		err = e.Err
++	}
++	return nil
++}
++
++// ConnError is an error of a connection that was dialed and failed before it
++// was used, in the handshake sent with the first write.
++type ConnError struct {
++	Chains         Chain
++	ProviderChains Chain
++	Err            error
++}
++
++func (e *ConnError) Error() string { return e.Err.Error() }
++func (e *ConnError) Unwrap() error { return e.Err }
+diff --git a/tunnel/failed.go b/tunnel/failed.go
+index b52c1c21..f916fdc1 100644
+--- a/tunnel/failed.go
++++ b/tunnel/failed.go
+@@ -1,6 +1,7 @@
+ package tunnel
+ 
+ import (
++	"errors"
+ 	"slices"
+ 	"time"
+ 
+@@ -18,7 +19,7 @@ func recordFailed(metadata, dialMetadata *C.Metadata, rule C.Rule, proxy C.Proxy
+ 	if !statistic.DefaultManager.FailedHistoryEnabled() {
+ 		return
+ 	}
+-	chain, providers, node := failedChain(proxy, dialMetadata)
++	chain, providers, node := failedChain(proxy, dialMetadata, err)
+ 	if node != nil && (node.Type() == C.Reject || node.Type() == C.RejectDrop) {
+ 		return
+ 	}
+@@ -26,15 +27,24 @@ func recordFailed(metadata, dialMetadata *C.Metadata, rule C.Rule, proxy C.Proxy
+ }
+ 
+ // failedChain is the outbound a dial went to, node first and outermost group
+-// last, as Chains() lists a live connection. No connection exists to ask, so
+-// the groups are asked what they select now; a group that switched after the
+-// failure shows its new choice.
+-func failedChain(proxy C.ProxyAdapter, metadata *C.Metadata) (chain, providers C.Chain, node C.ProxyAdapter) {
++// last, as Chains() lists a live connection. A connection that failed in its
++// handshake knows its chain. Otherwise err names the proxy a load-balance group
++// had picked (0066), and the other groups are asked what they select now; a
++// group that switched after the failure shows its new choice.
++func failedChain(proxy C.ProxyAdapter, metadata *C.Metadata, err error) (chain, providers C.Chain, node C.ProxyAdapter) {
++	var connErr *C.ConnError
++	if errors.As(err, &connErr) {
++		return connErr.Chains, connErr.ProviderChains, nil
++	}
+ 	chain, providers = C.Chain{}, C.Chain{}
+ 	for hop := 0; proxy != nil && hop < maxFailedHops; hop++ {
+ 		node = proxy
+ 		chain = append(chain, proxy.Name())
+ 		providers = append(providers, proxy.ProxyInfo().ProviderName)
++		if picked := C.PickedBy(err, proxy.Name()); picked != nil {
++			proxy = picked
++			continue
++		}
+ 		next := proxy.Unwrap(metadata, false)
+ 		if next == nil {
+ 			break
+diff --git a/tunnel/failed_load_balance_test.go b/tunnel/failed_load_balance_test.go
+new file mode 100644
+index 00000000..ae69a103
+--- /dev/null
++++ b/tunnel/failed_load_balance_test.go
+@@ -0,0 +1,126 @@
++package tunnel_test
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/netip"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/metacubex/mihomo/adapter"
++	"github.com/metacubex/mihomo/adapter/outbound"
++	"github.com/metacubex/mihomo/adapter/outboundgroup"
++	"github.com/metacubex/mihomo/adapter/provider"
++	"github.com/metacubex/mihomo/component/loopback"
++	C "github.com/metacubex/mihomo/constant"
++	P "github.com/metacubex/mihomo/constant/provider"
++	RC "github.com/metacubex/mihomo/rules/common"
++	"github.com/metacubex/mihomo/tunnel"
++	"github.com/metacubex/mihomo/tunnel/statistic"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// namedFailure fails with its own name in the error; lazy fails in the first
++// write instead of the dial, as an outbound with a deferred handshake does.
++type namedFailure struct {
++	*outbound.Base
++	lazy bool
++}
++
++// fail stops the retries of the tunnel, so one connection is one dial.
++func (o namedFailure) fail() error { return fmt.Errorf("%w by %s", loopback.ErrReject, o.Name()) }
++
++func (o namedFailure) DialContext(context.Context, *C.Metadata) (C.Conn, error) {
++	if o.lazy {
++		c, _ := net.Pipe()
++		return outbound.NewConn(lazyConn{c, o.fail()}, o), nil
++	}
++	return nil, o.fail()
++}
++
++func (o namedFailure) ListenPacketContext(context.Context, *C.Metadata) (C.PacketConn, error) {
++	return nil, o.fail()
++}
++
++type lazyConn struct {
++	net.Conn
++	err error
++}
++
++func (c lazyConn) NeedHandshake() bool       { return true }
++func (c lazyConn) Write([]byte) (int, error) { return 0, c.err }
++
++func newLoadBalance(t *testing.T, name string, proxies ...C.Proxy) C.Proxy {
++	t.Helper()
++	pd, err := provider.NewCompatibleProvider(name, proxies, provider.NewHealthCheck(proxies, "", 0, 0, true, nil))
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pd.Close() })
++	lb, err := outboundgroup.NewLoadBalance(outboundgroup.GroupCommonOption{Name: name},
++		outboundgroup.LoadBalanceOption{Strategy: "round-robin"}, proxies[0], []P.ProxyProvider{pd})
++	require.NoError(t, err)
++	return adapter.NewProxy(lb)
++}
++
++// The history names the proxy that failed, not the one a round-robin group
++// would pick next.
++func TestFailedConnectionsNameTheProxyOfLoadBalance(t *testing.T) {
++	for _, lazy := range []bool{false, true} {
++		for _, nested := range []bool{false, true} {
++			t.Run(fmt.Sprintf("lazy=%v,nested=%v", lazy, nested), func(t *testing.T) {
++				var proxies []C.Proxy
++				for _, name := range []string{"a", "b", "c"} {
++					proxies = append(proxies, adapter.NewProxy(namedFailure{outbound.NewBase(outbound.BaseOption{Name: name, Type: C.Socks5, UDP: true, ProviderName: "from-" + name}), lazy}))
++				}
++				group := newLoadBalance(t, "balance", proxies...)
++				want := func(leaf string) C.Chain { return C.Chain{leaf, "balance"} }
++				if nested {
++					group = newLoadBalance(t, "outer", group)
++					want = func(leaf string) C.Chain { return C.Chain{leaf, "balance", "outer"} }
++				}
++				tunnel.UpdateProxies(map[string]C.Proxy{group.Name(): group}, nil)
++				tunnel.UpdateRules([]C.Rule{RC.NewMatch(group.Name())}, nil, nil)
++				tunnel.SetMode(tunnel.Rule)
++				tunnel.OnRunning()
++				statistic.DefaultManager.SetFailedHistory(20, time.Minute)
++				t.Cleanup(func() {
++					statistic.DefaultManager.SetFailedHistory(0, 0)
++					tunnel.OnSuspend()
++					tunnel.UpdateRules(nil, nil, nil)
++				})
++				history := func() []*statistic.FailedConnection { return statistic.DefaultManager.FailedSnapshot(0).Connections }
++
++				for i := 0; i < 4; i++ {
++					client, server := net.Pipe()
++					tunnel.Tunnel.HandleTCPConn(server, &C.Metadata{
++						NetWork: C.TCP, Type: C.SOCKS5, Host: "tcp.example", DstPort: 443,
++						SrcIP: netip.MustParseAddr("127.0.0.1"), SrcPort: 40000,
++					})
++					_ = client.Close()
++				}
++				for i := 0; i < 4; i++ {
++					src := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(45000+i))
++					tunnel.Tunnel.HandleUDPPacket(&e2ePacket{data: []byte("x"), src: net.UDPAddrFromAddrPort(src)}, &C.Metadata{
++						NetWork: C.UDP, Type: C.SOCKS5, DstIP: netip.MustParseAddr("192.0.2.1"), DstPort: 53,
++						SrcIP: src.Addr(), SrcPort: src.Port(),
++					})
++				}
++				require.Eventually(t, func() bool { return len(history()) == 8 }, 10*time.Second, 10*time.Millisecond)
++
++				seen := map[string]int{}
++				for _, fc := range history() {
++					leaf := fc.Error[strings.LastIndex(fc.Error, " ")+1:]
++					assert.Equal(t, want(leaf), fc.Chain, "%s: %s", fc.Metadata.NetWork, fc.Error)
++					if assert.Len(t, fc.ProviderChain, len(fc.Chain)) {
++						assert.Equal(t, "from-"+leaf, fc.ProviderChain[0])
++					}
++					seen[leaf]++
++				}
++				assert.Len(t, seen, 3, "the group went round")
++			})
++		}
++	}
++}
+diff --git a/tunnel/failed_test.go b/tunnel/failed_test.go
+index 2c4cba28..336b9754 100644
+--- a/tunnel/failed_test.go
++++ b/tunnel/failed_test.go
+@@ -55,7 +55,7 @@ func TestRecordFailedChain(t *testing.T) {
+ func TestRecordFailedChainIsBounded(t *testing.T) {
+ 	loop := &failedProxy{name: "LOOP", kind: C.Selector}
+ 	loop.next = loop
+-	if chain, _, _ := failedChain(loop, &C.Metadata{}); len(chain) != maxFailedHops {
++	if chain, _, _ := failedChain(loop, &C.Metadata{}, nil); len(chain) != maxFailedHops {
+ 		t.Errorf("%d hops", len(chain))
+ 	}
+ }
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 1ad2a54f..d51f9789 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -628,6 +628,7 @@ func handleTCPConn(connCtx C.ConnContext) {
+ 							return
+ 						}
+ 					}
++					err = &C.ConnError{Chains: remoteConn.Chains(), ProviderChains: remoteConn.ProviderChains(), Err: err}
+ 					remoteConn = nil
+ 				}
+ 			}()

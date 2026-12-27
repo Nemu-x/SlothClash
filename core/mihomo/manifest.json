@@ -275,6 +275,10 @@
     {
       "file": "0065-dns-reset-policy-servers.patch",
       "sha256": "fa7b4732702993c72910742c6eb896fca7f64ce0b9714797103ed0d4f9bd3f78"
+    },
+    {
+      "file": "0066-failed-connections-load-balance.patch",
+      "sha256": "89f3a4508113afb1e13ce9cc3f39aa63f1fa0b83ac3f1fd3ea9fcef0bafe68a1"
     }
   ],
   "assets": {

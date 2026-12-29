@@ -295,6 +295,10 @@
     {
       "file": "0070-dns-udp-resend.patch",
       "sha256": "392b031518d4b7115792fc52595bae8b2739e2438d728ce417e11422dd81fa6a"
+    },
+    {
+      "file": "0071-xhttp-release-closed-conn.patch",
+      "sha256": "6382ccb1b698d771395361ac0dd036f4f6642551bca5c207e5e18bd0773919d9"
     }
   ],
   "assets": {

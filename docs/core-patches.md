@@ -1611,6 +1611,20 @@ Tests: `TestClosedSessionDoesNotHoldReadLoop`, `TestPacketEndDoesNotWaitForWrite
 `TestPoolSkipsSilentCarrier`, `TestPoolSkipsStalledCarrier` and the cases next to them. mihomo has no
 mux.cool client.
 
+### 0073 XHTTP does not lose the last data before Close
+
+- stream-one and stream-up: `Write` returned once the transport had read the data into its buffer, and
+  `Close` reset the stream before it went to the wire, so a server could miss the end of an upload.
+  `Write` now waits for the next read of the transport, which comes after the data is written.
+- packet-up: `Close` flushed the buffer and shut the writer in two steps. Data a concurrent `Write` put
+  in between was reported as sent and dropped.
+
+From [Citrus](https://github.com/getmikan/Citrus) (3459bb4f, GPL-3.0), after
+[Rerowros/veles](https://github.com/Rerowros/veles) 753da24 (P53 and its upload pipe), fitted to the
+writer of 0037.
+
+Tests: `close_tail_test.go`. mihomo: none claimed. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

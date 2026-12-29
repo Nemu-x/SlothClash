@@ -1,0 +1,282 @@
+SlothClash core patch 0070: a lost UDP DNS query is sent again.
+
+A plain UDP query went out once. One lost packet cost the whole 5 second
+timeout and ended in an error. The same datagram now goes out again after 1 and
+after 2 seconds without an answer. The timeout is as before.
+
+The repeats wait
+for the first write to finish.
+
+From getmikan/Citrus (ad19311e, GPL-3.0), after Rerowros/veles 753da24, P57.
+
+diff --git a/dns/client.go b/dns/client.go
+index 6362fe7e..a9579f91 100644
+--- a/dns/client.go
++++ b/dns/client.go
+@@ -41,6 +41,12 @@ func (c *client) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, error)
+ 	}
+ 	defer conn.Close()
+ 
++	queryConn, stopResend := conn, func() {}
++	if network == "udp" {
++		queryConn, stopResend = resendUDP(conn)
++	}
++	defer stopResend()
++
+ 	// miekg/dns ExchangeContext doesn't respond to context cancel.
+ 	// this is a workaround
+ 	type result struct {
+@@ -54,11 +60,12 @@ func (c *client) ExchangeContext(ctx context.Context, m *D.Msg) (*D.Msg, error)
+ 			Timeout: 5 * time.Second,
+ 		}
+ 		dConn := &D.Conn{
+-			Conn:    conn,
++			Conn:    queryConn,
+ 			UDPSize: dClient.UDPSize,
+ 		}
+ 
+ 		msg, _, err := dClient.ExchangeWithConn(m, dConn)
++		stopResend()
+ 
+ 		// Resolvers MUST resend queries over TCP if they receive a truncated UDP response (with TC=1 set)!
+ 		if msg != nil && msg.Truncated && network == "udp" {
+diff --git a/dns/udp_resend.go b/dns/udp_resend.go
+new file mode 100644
+index 00000000..76d8465a
+--- /dev/null
++++ b/dns/udp_resend.go
+@@ -0,0 +1,71 @@
++package dns
++
++import (
++	"net"
++	"sync"
++	"time"
++)
++
++// A plain UDP query that got no answer goes out again after udpResendInterval,
++// at most udpResendMax times. Without it one lost packet costs the whole
++// timeout of the query and ends in an error.
++const (
++	udpResendInterval = time.Second
++	udpResendMax      = 2
++)
++
++// resendConn repeats the first datagram written to a UDP connection. The ID and
++// the source port stay the same, so whichever answer comes first matches. The
++// first write has to finish before: through a proxy it can wait for the
++// handshake, and not every packet conn takes two writes at once.
++type resendConn struct {
++	net.Conn
++	packet net.PacketConn // what tells miekg/dns that this is no stream
++
++	sent  sync.Once
++	stop  sync.Once
++	ended chan struct{}
++}
++
++// resendUDP wraps conn, or returns it as it is when it is no packet conn. stop
++// ends the repeats; it does not close conn.
++func resendUDP(conn net.Conn) (wrapped net.Conn, stop func()) {
++	packet, ok := conn.(net.PacketConn)
++	if !ok {
++		return conn, func() {}
++	}
++	c := &resendConn{Conn: conn, packet: packet, ended: make(chan struct{})}
++	return c, func() { c.stop.Do(func() { close(c.ended) }) }
++}
++
++func (c *resendConn) Write(b []byte) (int, error) {
++	n, err := c.Conn.Write(b)
++	if err == nil {
++		c.sent.Do(func() { go c.resend(append([]byte(nil), b...)) })
++	}
++	return n, err
++}
++
++func (c *resendConn) resend(query []byte) {
++	ticker := time.NewTicker(udpResendInterval)
++	defer ticker.Stop()
++	for i := 0; i < udpResendMax; i++ {
++		select {
++		case <-c.ended:
++			return
++		case <-ticker.C:
++		}
++		select {
++		case <-c.ended: // both were ready
++			return
++		default:
++		}
++		if _, err := c.Conn.Write(query); err != nil {
++			return
++		}
++	}
++}
++
++func (c *resendConn) ReadFrom(b []byte) (int, net.Addr, error) { return c.packet.ReadFrom(b) }
++
++func (c *resendConn) WriteTo(b []byte, addr net.Addr) (int, error) { return c.packet.WriteTo(b, addr) }
+diff --git a/dns/udp_resend_test.go b/dns/udp_resend_test.go
+new file mode 100644
+index 00000000..90f1405e
+--- /dev/null
++++ b/dns/udp_resend_test.go
+@@ -0,0 +1,157 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	D "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++const resendWait = 1300 * time.Millisecond // one repeat and some slack
++
++// lossyDNS drops the first drop queries and answers the rest. queries gets
++// every datagram that came.
++func lossyDNS(t *testing.T, drop int) (port string, queries chan []byte) {
++	t.Helper()
++	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { _ = pc.Close() })
++	queries = make(chan []byte, 32)
++	go func() {
++		buf := make([]byte, 2048)
++		for i := 0; ; i++ {
++			n, addr, err := pc.ReadFrom(buf)
++			if err != nil {
++				return
++			}
++			queries <- append([]byte(nil), buf[:n]...)
++			if i < drop {
++				continue
++			}
++			q := new(D.Msg)
++			if q.Unpack(buf[:n]) != nil {
++				continue
++			}
++			r := new(D.Msg).SetReply(q)
++			r.Answer = []D.RR{&D.A{Hdr: D.RR_Header{Name: q.Question[0].Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: 60}, A: net.IPv4(192, 0, 2, 1)}}
++			out, _ := r.Pack()
++			_, _ = pc.WriteTo(out, addr)
++		}
++	}()
++	_, port, _ = net.SplitHostPort(pc.LocalAddr().String())
++	return port, queries
++}
++
++func lossyClient(port string) *client {
++	return newClient(net.JoinHostPort("127.0.0.1", port), nil, "", nil, nil, "")
++}
++
++func exampleQuery() *D.Msg { return new(D.Msg).SetQuestion("example.com.", D.TypeA) }
++
++func TestUDPQueryIsResent(t *testing.T) {
++	port, queries := lossyDNS(t, 2)
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	start := time.Now()
++	m, err := lossyClient(port).ExchangeContext(ctx, exampleQuery())
++	require.NoError(t, err)
++	require.Len(t, m.Answer, 1)
++	require.Less(t, time.Since(start), 3*time.Second)
++	first := <-queries
++	require.Equal(t, first, <-queries) // the same ID, whichever answer comes first
++	require.Equal(t, first, <-queries)
++}
++
++func TestUDPQueryIsNotResentAfterTheAnswer(t *testing.T) {
++	port, queries := lossyDNS(t, 0)
++	_, err := lossyClient(port).ExchangeContext(context.Background(), exampleQuery())
++	require.NoError(t, err)
++	time.Sleep(resendWait)
++	require.Len(t, queries, 1)
++}
++
++func TestUDPResendStopsWithTheContext(t *testing.T) {
++	port, queries := lossyDNS(t, 100)
++	ctx, cancel := context.WithCancel(context.Background())
++	time.AfterFunc(200*time.Millisecond, cancel)
++	start := time.Now()
++	_, err := lossyClient(port).ExchangeContext(ctx, exampleQuery())
++	require.ErrorIs(t, err, context.Canceled)
++	require.Less(t, time.Since(start), time.Second)
++	time.Sleep(resendWait)
++	require.Len(t, queries, 1)
++}
++
++func TestUDPResendKeepsTheDeadline(t *testing.T) {
++	port, queries := lossyDNS(t, 100)
++	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
++	defer cancel()
++	start := time.Now()
++	_, err := lossyClient(port).ExchangeContext(ctx, exampleQuery())
++	require.ErrorIs(t, err, context.DeadlineExceeded)
++	require.Less(t, time.Since(start), 5*time.Second)
++	require.Len(t, queries, 3) // the query and two repeats
++}
++
++// slowPacketConn waits in its first write, as a proxy that is still shaking
++// hands, and reports two writes at once.
++type slowPacketConn struct {
++	net.Conn
++	net.PacketConn
++	release chan struct{}
++	writing atomic.Int32
++	overlap atomic.Bool
++	first   sync.Once
++}
++
++func (c *slowPacketConn) Write(b []byte) (int, error) {
++	if c.writing.Add(1) > 1 {
++		c.overlap.Store(true)
++	}
++	defer c.writing.Add(-1)
++	c.first.Do(func() { <-c.release })
++	return len(b), nil
++}
++
++func (c *slowPacketConn) Close() error                     { return nil }
++func (c *slowPacketConn) LocalAddr() net.Addr              { return &net.UDPAddr{} }
++func (c *slowPacketConn) SetDeadline(time.Time) error      { return nil }
++func (c *slowPacketConn) SetReadDeadline(time.Time) error  { return nil }
++func (c *slowPacketConn) SetWriteDeadline(time.Time) error { return nil }
++
++func TestUDPResendWaitsForTheFirstWrite(t *testing.T) {
++	inner := &slowPacketConn{release: make(chan struct{})}
++	conn, stop := resendUDP(inner)
++	defer stop()
++	written := make(chan struct{})
++	go func() {
++		_, _ = conn.Write([]byte("query"))
++		close(written)
++	}()
++	time.Sleep(resendWait)
++	close(inner.release)
++	<-written
++	time.Sleep(resendWait)
++	require.False(t, inner.overlap.Load())
++}
++
++// A name of nameserver-policy is asked again of the server of its policy, never
++// of the default one.
++func TestUDPResendKeepsThePolicy(t *testing.T) {
++	policyPort, policyQueries := lossyDNS(t, 1)
++	mainPort, mainQueries := lossyDNS(t, 0)
++	r := NewResolverFromClient(lossyClient(mainPort))
++	r.policy = []dnsPolicy{triePolicyOf(t, "example.com", lossyClient(policyPort))}
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	m, err := r.ExchangeContext(ctx, exampleQuery())
++	require.NoError(t, err)
++	require.Len(t, m.Answer, 1)
++	require.Len(t, policyQueries, 2)
++	require.Empty(t, mainQueries)
++}

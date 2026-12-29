@@ -110,8 +110,9 @@ jobs:
 
       - name: Landing page
         run: |
-          cp docs/readmelogo.png site/logo.png
-          python3 packaging/site/generate.py --out site
+          python3 -m venv /tmp/site-venv
+          /tmp/site-venv/bin/pip install --quiet pillow==12.2.0
+          /tmp/site-venv/bin/python packaging/site/generate.py --out site
 
       - uses: actions/upload-pages-artifact@v3
         with:

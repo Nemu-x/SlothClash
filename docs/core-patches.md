@@ -1590,6 +1590,27 @@ as in [Citrus](https://github.com/getmikan/Citrus) 0e504d22.
 
 Tests: `closed_conn_test.go`. mihomo: none claimed. Delete when it is fixed there.
 
+### 0072 mux.cool sessions do not hold each other up
+
+For vless proxies with the opt-in `mux.cool` block (0039):
+
+- A closed session wrote its End before it was marked closed. On a full carrier that write waited,
+  the read loop waited for the session, and every session of the carrier stopped. The read loop also
+  wrote the End of an unknown session itself. Now the session is closed first and the read loop only
+  queues the End.
+- New sessions joined a carrier that had not answered for 5 seconds (dead after a network change) or
+  that a paused download blocks. Now they take another carrier, unless the carrier limit leaves no
+  room for one.
+
+From [Rerowros/veles](https://github.com/Rerowros/veles) (753da24, v1.19.36-veles.1-rc.1, GPL-3.0), P45 and P55,
+fitted to our client. Not taken: closing a session nobody has read for 30 seconds, which would cut a
+paused download.
+
+Tests: `TestClosedSessionDoesNotHoldReadLoop`, `TestPacketEndDoesNotWaitForWriter`,
+`TestClientUnknownSessionEndDoesNotBlockReadLoop`, `TestEndQueueDedupesAndDrops`,
+`TestPoolSkipsSilentCarrier`, `TestPoolSkipsStalledCarrier` and the cases next to them. mihomo has no
+mux.cool client.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

@@ -299,6 +299,10 @@
     {
       "file": "0071-xhttp-release-closed-conn.patch",
       "sha256": "6382ccb1b698d771395361ac0dd036f4f6642551bca5c207e5e18bd0773919d9"
+    },
+    {
+      "file": "0072-mux-cool-stuck-carriers.patch",
+      "sha256": "efc6782aa4571787c5e0eb26f102523f893bad7c6b899eb1cea810a101d13590"
     }
   ],
   "assets": {

@@ -1,0 +1,30 @@
+From 0764cf8ae1beafb2ecc061b2362d31c1f7cfcc12 Mon Sep 17 00:00:00 2001
+From: Nemu-x <local@localhost>
+Date: Fri, 25 Dec 2026 15:23:16 +0300
+Subject: [PATCH] fix(shadowsocks): check the length of a datagram before it is
+ decrypted
+
+---
+ transport/shadowsocks/shadowaead/packet.go | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/transport/shadowsocks/shadowaead/packet.go b/transport/shadowsocks/shadowaead/packet.go
+index f9d21ec7..a0682973 100644
+--- a/transport/shadowsocks/shadowaead/packet.go
++++ b/transport/shadowsocks/shadowaead/packet.go
+@@ -100,7 +100,11 @@ func (c *PacketConn) WaitReadFrom() (data []byte, put func(), addr net.Addr, err
+ 	if err != nil {
+ 		return
+ 	}
+-	data, err = Unpack(data[c.Cipher.SaltSize():], data, c)
++	if saltSize := c.Cipher.SaltSize(); len(data) < saltSize {
++		err = ErrShortPacket
++	} else {
++		data, err = Unpack(data[saltSize:], data, c)
++	}
+ 	if err != nil {
+ 		if put != nil {
+ 			put()
+-- 
+2.52.0.windows.1
+

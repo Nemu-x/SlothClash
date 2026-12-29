@@ -1625,6 +1625,15 @@ writer of 0037.
 
 Tests: `close_tail_test.go`. mihomo: none claimed. Delete when it is fixed there.
 
+### 0074 Sniffer: client connections only
+
+The sniffer looks at the connections of clients. Connections the core opens itself (`INNER`) go where the
+config says and are left alone.
+
+### 0075 Shadowsocks: the length of a datagram
+
+A datagram that is too short is dropped before decryption.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

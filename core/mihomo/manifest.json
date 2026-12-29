@@ -307,6 +307,14 @@
     {
       "file": "0073-xhttp-close-tail.patch",
       "sha256": "f415dbc7af34eea2c998d50ec737ad1427e238819702349ecf084496e10ae91c"
+    },
+    {
+      "file": "0074-fix-tunnel-the-sniffer-leaves-the-core-s-own-connect.patch",
+      "sha256": "0218f052ad35b6f7850b1b98b0f0abf7be2ffa45ce4c6a49752eb8d79c90a78b"
+    },
+    {
+      "file": "0075-fix-shadowsocks-check-the-length-of-a-datagram-befor.patch",
+      "sha256": "a8f63b23b3bedafc96ad8cb8fa34c9f8475596154f5fe063a70e71dd66ae862a"
     }
   ],
   "assets": {

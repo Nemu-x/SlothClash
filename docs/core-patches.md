@@ -1543,6 +1543,28 @@ From [Citrus](https://github.com/getmikan/Citrus) (a4a1c43f, GPL-3.0), fitted to
 Tests: `TestPacketUpLostUploadEndsTheRead` (hangs on v1.19.36), `TestPacketUpLostUploadKeepsTheDownload`.
 mihomo: none claimed. Delete when it is fixed there.
 
+### 0069 Group failures are counted without races
+
+A group counts the failed dials of its members and checks them when there are too many. The counter
+was written without its lock, two dials could start the same check at once, and the check ran while
+the lock was held. A dial the caller itself canceled (a DNS query another server answered first)
+counted as a failure of the proxy.
+
+- The counter is only used under its lock. The check runs outside it, one at a time.
+- A canceled dial or delay test is no failure. One that timed out still is.
+- A connection without a first write to wait for ends the streak of failures. Fallback counts failed
+  UDP dials, as url-test does.
+- The choice of fallback and select groups is atomic. `sticky-sessions` finds the living members its
+  random picks miss.
+
+From [Citrus](https://github.com/getmikan/Citrus) (0ca04804, 396b5fca, GPL-3.0), after
+[Rerowros/veles](https://github.com/Rerowros/veles) 753da24, P54 and P76.
+Not taken: the recheck of dead members and the longer failure window, both change when a group
+switches.
+
+Tests: `group_failures_test.go` (a data race without the change), `TestURLTestCanceledKeepsState`, and
+`never_direct_test.go`: a group whose members are all dead fails, it never connects directly. mihomo: none claimed. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

@@ -287,6 +287,10 @@
     {
       "file": "0068-xhttp-lost-upload.patch",
       "sha256": "03cfb286a45a62762929d5ccaadded414d935ce0705710ce9f1825c299ec91e0"
+    },
+    {
+      "file": "0069-group-failure-counter.patch",
+      "sha256": "6ace623ee55de0c25925016820b4342f84bc182a883a01a2b8d06c18261b1fe9"
     }
   ],
   "assets": {

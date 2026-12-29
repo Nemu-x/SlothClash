@@ -303,6 +303,10 @@
     {
       "file": "0072-mux-cool-stuck-carriers.patch",
       "sha256": "efc6782aa4571787c5e0eb26f102523f893bad7c6b899eb1cea810a101d13590"
+    },
+    {
+      "file": "0073-xhttp-close-tail.patch",
+      "sha256": "f415dbc7af34eea2c998d50ec737ad1427e238819702349ecf084496e10ae91c"
     }
   ],
   "assets": {

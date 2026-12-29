@@ -1,0 +1,337 @@
+SlothClash core patch 0073: XHTTP does not lose the last data before Close.
+
+- stream-one and stream-up: Write returned once the transport had read the data
+  into its buffer, and Close reset the stream before it went to the wire, so a
+  server could miss the end of an upload. Write now waits for the next read of
+  the transport, which comes after the data is written.
+- packet-up: Close flushed the buffer and shut the writer in two steps. Data a
+  concurrent Write put in between was reported as sent and dropped.
+
+From getmikan/Citrus (3459bb4f, GPL-3.0), after Rerowros/veles 753da24 (P53 and
+its upload pipe), fitted to the writer of 0037.
+
+diff --git a/common/httputils/upload_pipe.go b/common/httputils/upload_pipe.go
+new file mode 100644
+index 00000000..b8b82093
+--- /dev/null
++++ b/common/httputils/upload_pipe.go
+@@ -0,0 +1,31 @@
++package httputils
++
++import (
++	"io"
++	"sync"
++)
++
++// NewUploadPipe is for unknown-length request bodies read directly by a
++// transport that writes each chunk synchronously before reading the next.
++func NewUploadPipe() (*io.PipeReader, *UploadWriter) {
++	r, w := io.Pipe()
++	return r, &UploadWriter{PipeWriter: w}
++}
++
++// UploadWriter waits for the transport's next body read. This does not
++// guarantee peer delivery or prevent a reset from discarding queued data.
++type UploadWriter struct {
++	*io.PipeWriter
++	mu sync.Mutex
++}
++
++func (w *UploadWriter) Write(p []byte) (int, error) {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	n, err := w.PipeWriter.Write(p)
++	if err == nil && n > 0 {
++		// Even an empty pipe write needs a matching read.
++		_, _ = w.PipeWriter.Write(nil)
++	}
++	return n, err
++}
+diff --git a/transport/xhttp/client.go b/transport/xhttp/client.go
+index 58f1123a..cb47ede4 100644
+--- a/transport/xhttp/client.go
++++ b/transport/xhttp/client.go
+@@ -160,7 +160,22 @@ func (c *PacketUpWriter) Write(b []byte) (int, error) {
+ func (c *PacketUpWriter) flush() {
+ 	c.writeMu.Lock()
+ 	defer c.writeMu.Unlock()
++	c.flushTimerLocked()
++}
++
++// flushAndClose sends the buffered data and refuses more under one lock: a Write
++// in between would report data as sent that nobody sends (SlothClash core patch
++// 0073).
++func (c *PacketUpWriter) flushAndClose() {
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++	c.flushTimerLocked()
++	if c.flushErr == nil {
++		c.flushErr = net.ErrClosed
++	}
++}
+ 
++func (c *PacketUpWriter) flushTimerLocked() {
+ 	defer c.writeCond.Broadcast() // wake up the waited Write() call
+ 
+ 	if c.timer != nil {
+@@ -286,7 +301,7 @@ func (c *PacketUpWriter) Close() error {
+ 	ch := make(chan struct{})
+ 	go func() { // flush in the background
+ 		defer close(ch)
+-		c.flush()
++		c.flushAndClose()
+ 		// wait for the responses of the requests in flight: taking every
+ 		// slot of the window means none is left waiting
+ 		for _, slot := range c.unanswered {
+@@ -519,7 +534,7 @@ func (c *Client) DialStreamOne(ctx context.Context) (net.Conn, error) {
+ 		Host:   c.cfg.Host,
+ 		Path:   c.cfg.NormalizedPath(),
+ 	}
+-	pr, pw := io.Pipe()
++	pr, pw := httputils.NewUploadPipe() // SlothClash core patch 0073
+ 
+ 	conn := &Conn{writer: pw}
+ 
+@@ -622,7 +637,7 @@ func (c *Client) DialStreamUp(ctx context.Context) (net.Conn, error) {
+ 		Host:   downloadCfg.Host,
+ 		Path:   downloadCfg.NormalizedPath(),
+ 	}
+-	pr, pw := io.Pipe()
++	pr, pw := httputils.NewUploadPipe() // SlothClash core patch 0073
+ 
+ 	conn := &Conn{writer: pw}
+ 
+diff --git a/transport/xhttp/close_tail_test.go b/transport/xhttp/close_tail_test.go
+new file mode 100644
+index 00000000..48c80859
+--- /dev/null
++++ b/transport/xhttp/close_tail_test.go
+@@ -0,0 +1,228 @@
++package xhttp
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"net"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/metacubex/http"
++	"github.com/stretchr/testify/require"
++)
++
++// SlothClash core patch 0073: Close while another goroutine writes, and the last
++// bytes before Close. After Rerowros/veles P53 (753da24) and getmikan/Citrus 3459bb4f.
++
++type tailServer struct {
++	mu    sync.Mutex
++	posts map[uint64][]byte
++	delay time.Duration
++}
++
++func (s *tailServer) bytes() []byte {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	var all []byte
++	for seq := uint64(0); ; seq++ {
++		body, ok := s.posts[seq]
++		if !ok {
++			return all
++		}
++		all = append(all, body...)
++	}
++}
++
++func newTailWriter(t *testing.T, delay time.Duration, postBytes int, interval Range) (*PacketUpWriter, *tailServer) {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	s := &tailServer{posts: map[uint64][]byte{}, delay: delay}
++	cfg := &Config{Host: "example.com", Path: "/xhttp", Mode: "packet-up"}
++	protocols := new(http.Protocols)
++	protocols.SetUnencryptedHTTP2(true)
++	server := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, err := io.ReadAll(r.Body)
++		if err != nil {
++			return
++		}
++		_, seqStr := cfg.ExtractMetaFromRequest(r, cfg.NormalizedPath())
++		seq, err := strconv.ParseUint(seqStr, 10, 64)
++		if err != nil {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++		s.mu.Lock()
++		s.posts[seq] = body
++		s.mu.Unlock()
++		time.Sleep(s.delay)
++		w.WriteHeader(http.StatusOK)
++	})}
++	go func() { _ = server.Serve(ln) }()
++	t.Cleanup(func() { _ = server.Close() })
++	transport := NewTransport(func(ctx context.Context) (net.Conn, error) {
++		var d net.Dialer
++		return d.DialContext(ctx, "tcp", ln.Addr().String())
++	}, func(_ context.Context, raw net.Conn, _ bool) (net.Conn, error) { return raw, nil }, nil, []string{"h2"}, 0, 0)
++	return newPacketUpWriter(context.Background(), cfg, postBytes, interval, "session", transport), s
++}
++
++func TestPacketUpCloseDuringWrite(t *testing.T) {
++	var workers sync.WaitGroup
++	for i := 0; i < 4; i++ {
++		workers.Add(1)
++		go func() {
++			defer workers.Done()
++			for j := 0; j < 20; j++ {
++				w, _ := newTailWriter(t, 0, 64<<10, Range{Min: 0, Max: 0})
++				done := make(chan struct{})
++				go func() {
++					defer close(done)
++					chunk := make([]byte, 16<<10)
++					for {
++						if _, err := w.Write(chunk); err != nil {
++							return
++						}
++					}
++				}()
++				time.Sleep(time.Millisecond)
++				_ = w.Close()
++				select {
++				case <-done:
++				case <-time.After(5 * time.Second):
++					t.Error("Write did not return after Close")
++					return
++				}
++			}
++		}()
++	}
++	workers.Wait()
++}
++
++// Everything Write has accepted reaches the server before Close cancels the
++// requests, whether it waits in the buffer or in requests under way.
++func TestPacketUpCloseKeepsTail(t *testing.T) {
++	for name, tc := range map[string]struct {
++		interval Range
++		size     int
++	}{
++		"in the buffer": {Range{Min: 300, Max: 300}, 1000},
++		"in flight":     {Range{Min: 0, Max: 0}, 100 << 10},
++	} {
++		t.Run(name, func(t *testing.T) {
++			w, s := newTailWriter(t, 20*time.Millisecond, 16<<10, tc.interval)
++			want := make([]byte, tc.size)
++			for i := range want {
++				want[i] = byte(i % 251)
++			}
++			for sent := 0; sent < len(want); {
++				n := 1000
++				if rest := len(want) - sent; rest < n {
++					n = rest
++				}
++				_, err := w.Write(want[sent : sent+n])
++				require.NoError(t, err)
++				sent += n
++			}
++			require.NoError(t, w.Close())
++			require.Truef(t, bytes.Equal(want, s.bytes()), "the server got %d of %d bytes", len(s.bytes()), len(want))
++			_, err := w.Write([]byte("y"))
++			require.ErrorIs(t, err, net.ErrClosed)
++		})
++	}
++}
++
++type roundTripperFunc func(*http.Request) (*http.Response, error)
++
++func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
++
++// Whatever Write has taken before Close shut the door goes out, however the two
++// calls overlap.
++func TestPacketUpCloseLosesNothingAccepted(t *testing.T) {
++	var sent atomic.Int64
++	transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++		n, err := io.Copy(io.Discard, req.Body)
++		if err != nil {
++			return nil, err
++		}
++		sent.Add(n)
++		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
++	})
++	for i := 0; i < 2000; i++ {
++		sent.Store(0)
++		w := newPacketUpWriter(context.Background(), &Config{Host: "example.com", Path: "/xhttp"}, 1<<20, Range{1000, 1000}, "session", transport)
++		w.lastSend = time.Now() // only Close flushes
++		var accepted int64
++		started, done := make(chan struct{}), make(chan struct{})
++		go func() {
++			defer close(done)
++			close(started)
++			for {
++				n, err := w.Write([]byte("0123456789"))
++				if err != nil {
++					return
++				}
++				accepted += int64(n)
++			}
++		}()
++		<-started
++		require.NoError(t, w.Close())
++		<-done
++		require.GreaterOrEqual(t, sent.Load(), accepted, "attempt %d", i)
++	}
++}
++
++// What Write has accepted is on the wire before Close resets the stream.
++func TestStreamUploadTailSurvivesClose(t *testing.T) {
++	const size = 64 << 10
++	for _, mode := range []string{"stream-one", "stream-up"} {
++		t.Run(mode, func(t *testing.T) {
++			got := make(chan int64, 1)
++			ln, err := net.Listen("tcp", "127.0.0.1:0")
++			require.NoError(t, err)
++			protocols := new(http.Protocols)
++			protocols.SetUnencryptedHTTP2(true)
++			server := &http.Server{Protocols: protocols, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				w.WriteHeader(http.StatusOK)
++				w.(http.Flusher).Flush()
++				if r.Method == http.MethodGet {
++					<-r.Context().Done()
++					return
++				}
++				n, _ := io.Copy(io.Discard, r.Body)
++				got <- n
++			})}
++			go func() { _ = server.Serve(ln) }()
++			defer server.Close()
++
++			// reuse-settings keep the connection open after the stream, so only the reset counts
++			client, err := NewClient(&Config{Host: "example.com", Path: "/", Mode: mode,
++				ReuseConfig: &ReuseConfig{MaxConnections: "1"}}, func() http.RoundTripper {
++				return NewTransport(func(ctx context.Context) (net.Conn, error) {
++					var d net.Dialer
++					return d.DialContext(ctx, "tcp", ln.Addr().String())
++				}, func(_ context.Context, raw net.Conn, _ bool) (net.Conn, error) { return raw, nil }, nil, []string{"h2"}, 0, 0)
++			}, nil, false)
++			require.NoError(t, err)
++			defer client.Close()
++
++			for i := 0; i < 50; i++ {
++				conn, err := client.Dial(context.Background())
++				require.NoError(t, err)
++				_, err = conn.Write(make([]byte, size))
++				require.NoError(t, err)
++				require.NoError(t, conn.Close())
++				select {
++				case n := <-got:
++					require.EqualValues(t, size, n, "attempt %d", i)
++				case <-time.After(5 * time.Second):
++					t.Fatal("the server saw no end of the upload")
++				}
++			}
++		})
++	}
++}

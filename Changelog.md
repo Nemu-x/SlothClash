@@ -46,6 +46,7 @@
 - A DNS query over plain UDP that got lost is sent again after a second instead of failing after five.
 - Proxy groups: a connection the app itself canceled no longer counts against the server, and one outage starts one check of the group.
 - XHTTP uses less memory: closed connections are released at once.
+- XHTTP: the end of an upload no longer gets lost when the connection closes right after it.
 - `mux.cool`: a paused download or a closed connection no longer holds up the others, and new connections skip a link that stopped answering.
 
 **📌 Known limitations**
@@ -96,6 +97,7 @@
 - DNS-запрос по обычному UDP, который потерялся в пути, отправляется снова через секунду, а не завершается ошибкой через пять.
 - Группы прокси: соединение, отменённое самим приложением, больше не засчитывается серверу как отказ, а один сбой запускает одну проверку группы.
 - XHTTP расходует меньше памяти: закрытые соединения освобождаются сразу.
+- XHTTP: конец отправки больше не теряется, если соединение закрывается сразу после неё.
 - `mux.cool`: приостановленная загрузка или закрытое соединение больше не задерживают остальные, а новые соединения обходят канал, который перестал отвечать.
 
 **📌 Известные ограничения**

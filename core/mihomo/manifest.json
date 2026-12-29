@@ -291,6 +291,10 @@
     {
       "file": "0069-group-failure-counter.patch",
       "sha256": "6ace623ee55de0c25925016820b4342f84bc182a883a01a2b8d06c18261b1fe9"
+    },
+    {
+      "file": "0070-dns-udp-resend.patch",
+      "sha256": "392b031518d4b7115792fc52595bae8b2739e2438d728ce417e11422dd81fa6a"
     }
   ],
   "assets": {

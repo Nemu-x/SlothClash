@@ -1565,6 +1565,20 @@ switches.
 Tests: `group_failures_test.go` (a data race without the change), `TestURLTestCanceledKeepsState`, and
 `never_direct_test.go`: a group whose members are all dead fails, it never connects directly. mihomo: none claimed. Delete when it is fixed there.
 
+### 0070 A lost UDP DNS query is sent again
+
+A query to a plain UDP server went out once, so one lost packet cost the whole 5 second timeout and
+ended in an error. The same datagram (same ID, same source port) now goes out again after 1 and after
+2 seconds without an answer. The timeout is as before, and so are TCP, DoT, DoH and DoQ.
+
+The repeats wait for the first write to finish, which through a proxy can last as long as a handshake.
+
+From [Citrus](https://github.com/getmikan/Citrus) (ad19311e, GPL-3.0), after
+[Rerowros/veles](https://github.com/Rerowros/veles) 753da24, P57.
+
+Tests: `udp_resend_test.go`.
+mihomo: none claimed. Delete when it resends itself.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,

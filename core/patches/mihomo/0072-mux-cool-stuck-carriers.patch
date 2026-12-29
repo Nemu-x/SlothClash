@@ -1,0 +1,762 @@
+SlothClash core patch 0072: mux.cool sessions do not hold each other up.
+
+- A closed session wrote its End before it was marked closed. On a full carrier
+  that write waited, the read loop waited for the session, and every session of
+  the carrier stopped. The same for the End of an unknown session, which the read
+  loop wrote itself. The session is closed first now, and the read loop only
+  queues the End.
+- New sessions joined a carrier that had not answered for 5 seconds (dead after a
+  network change) or that a paused download blocks. They take another carrier
+  now, unless max-carriers leaves no room for one.
+
+From Rerowros/veles (753da24, v1.19.36-veles.1-rc.1, GPL-3.0), P45 and P55, fitted to
+the client of 0039. Its limit of 30 seconds for a session nobody reads is not
+taken: it would cut a paused download.
+
+diff --git a/transport/muxcool/end_queue.go b/transport/muxcool/end_queue.go
+new file mode 100644
+index 00000000..8e147610
+--- /dev/null
++++ b/transport/muxcool/end_queue.go
+@@ -0,0 +1,79 @@
++package muxcool
++
++import "sync"
++
++// endQueueSize bounds End frames waiting for a congested carrier.
++const endQueueSize = 64
++
++type endRequest struct {
++	id     uint16
++	option Option
++}
++
++// endQueue writes End frames that the carrier read loop decides to send
++// (unknown session, rejected New, session closed while delivering) from a
++// separate goroutine. The read loop must never wait on the carrier write
++// lock: when the peer is not reading, a blocked reader stalls every session
++// of the carrier and both sides can deadlock. At most one End per session ID
++// is queued at a time; when the queue is full the End is dropped.
++type endQueue struct {
++	mu      sync.Mutex
++	pending map[uint16]struct{}
++	queue   chan endRequest
++	done    chan struct{}
++	stopped bool
++}
++
++// push never blocks. write is used by the writer goroutine started on the
++// first push; later pushes on the same queue must pass the same function.
++func (q *endQueue) push(request endRequest, write func(endRequest) error) {
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	if q.stopped {
++		return
++	}
++	if q.queue == nil {
++		q.pending = make(map[uint16]struct{})
++		q.queue = make(chan endRequest, endQueueSize)
++		q.done = make(chan struct{})
++		go q.run(q.queue, q.done, write)
++	}
++	if _, queued := q.pending[request.id]; queued {
++		return
++	}
++	select {
++	case q.queue <- request:
++		q.pending[request.id] = struct{}{}
++	default:
++	}
++}
++
++func (q *endQueue) run(queue <-chan endRequest, done <-chan struct{}, write func(endRequest) error) {
++	for {
++		select {
++		case request := <-queue:
++			q.mu.Lock()
++			delete(q.pending, request.id)
++			q.mu.Unlock()
++			if write(request) != nil {
++				q.stop()
++				return
++			}
++		case <-done:
++			return
++		}
++	}
++}
++
++// stop ends the writer goroutine; queued Ends are discarded.
++func (q *endQueue) stop() {
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	if q.stopped {
++		return
++	}
++	q.stopped = true
++	if q.done != nil {
++		close(q.done)
++	}
++}
+diff --git a/transport/muxcool/end_queue_test.go b/transport/muxcool/end_queue_test.go
+new file mode 100644
+index 00000000..afb63963
+--- /dev/null
++++ b/transport/muxcool/end_queue_test.go
+@@ -0,0 +1,134 @@
++package muxcool
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync"
++	"testing"
++	"time"
++)
++
++// writeFramesAsync writes frames to a peer that never reads its own side. It
++// runs in a goroutine: with the old synchronous End the carrier stops
++// reading, so the writes would block the test itself.
++func writeFramesAsync(conn net.Conn, frames ...Frame) {
++	go func() {
++		for _, frame := range frames {
++			raw, err := EncodeFrame(frame)
++			if err != nil {
++				return
++			}
++			if err := writeFull(conn, raw); err != nil {
++				return
++			}
++		}
++	}()
++}
++
++func readStringWithin(conn net.Conn, size int, timeout time.Duration) (string, error) {
++	type result struct {
++		data string
++		err  error
++	}
++	got := make(chan result, 1)
++	go func() {
++		buffer := make([]byte, size)
++		n, err := conn.Read(buffer)
++		got <- result{string(buffer[:n]), err}
++	}()
++	select {
++	case r := <-got:
++		return r.data, r.err
++	case <-time.After(timeout):
++		return "", errors.New("timed out")
++	}
++}
++
++// The server sends data for a session the client does not know
++// while the carrier write side is full (the pipe peer never reads). The End
++// for the unknown session must not stall the read loop: the next frame for a
++// live session is still delivered.
++func TestClientUnknownSessionEndDoesNotBlockReadLoop(t *testing.T) {
++	carrier, remote := net.Pipe()
++	defer remote.Close()
++	worker := newCarrierWorker(carrier, 8, 128, nil)
++	defer worker.close(nil)
++	live, err := worker.openSession(context.Background(), "live.example", 80, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer live.Close()
++
++	writeFramesAsync(remote,
++		Frame{SessionID: 999, Status: StatusKeep, Option: OptionData, Payload: []byte("stale")},
++		Frame{SessionID: 1, Status: StatusKeep, Option: OptionData, Payload: []byte("hello")},
++	)
++	data, err := readStringWithin(live, 16, 2*time.Second)
++	if err != nil || data != "hello" {
++		t.Fatalf("live session read = %q, %v: client read loop is stuck writing End for the unknown session", data, err)
++	}
++}
++
++func TestEndQueueDedupesAndDrops(t *testing.T) {
++	var (
++		queue   endQueue
++		mu      sync.Mutex
++		written []uint16
++	)
++	started := make(chan struct{})
++	release := make(chan struct{})
++	var once sync.Once
++	write := func(request endRequest) error {
++		once.Do(func() { close(started) })
++		<-release
++		mu.Lock()
++		written = append(written, request.id)
++		mu.Unlock()
++		return nil
++	}
++	queue.push(endRequest{id: 1}, write)
++	<-started // id 1 is being written and blocks
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		for i := 0; i < 3; i++ {
++			queue.push(endRequest{id: 2}, write)
++		}
++		for id := uint16(3); id < 200; id++ {
++			queue.push(endRequest{id: id}, write)
++		}
++	}()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("push blocked on a stalled writer")
++	}
++	close(release)
++	deadline := time.Now().Add(2 * time.Second)
++	for {
++		mu.Lock()
++		n := len(written)
++		mu.Unlock()
++		if n == 1+endQueueSize || time.Now().After(deadline) {
++			break
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	time.Sleep(20 * time.Millisecond)
++	queue.stop()
++	mu.Lock()
++	defer mu.Unlock()
++	if len(written) != 1+endQueueSize {
++		t.Fatalf("written %d Ends, want %d (one in flight + full queue)", len(written), 1+endQueueSize)
++	}
++	count2 := 0
++	for _, id := range written {
++		if id == 2 {
++			count2++
++		}
++	}
++	if count2 != 1 {
++		t.Fatalf("End for id 2 written %d times, want 1", count2)
++	}
++}
+diff --git a/transport/muxcool/finish_test.go b/transport/muxcool/finish_test.go
+new file mode 100644
+index 00000000..02811b0b
+--- /dev/null
++++ b/transport/muxcool/finish_test.go
+@@ -0,0 +1,70 @@
++package muxcool
++
++import (
++	"net"
++	"testing"
++	"time"
++)
++
++// jammedOwner is a carrier whose uplink is full: writes of the given status hang.
++type jammedOwner struct {
++	status  Status
++	entered chan struct{}
++	release chan struct{}
++}
++
++func (o *jammedOwner) writeFrame(frame Frame) error {
++	if frame.Status == o.status {
++		select {
++		case o.entered <- struct{}{}:
++		default:
++		}
++		<-o.release
++	}
++	return nil
++}
++func (o *jammedOwner) removeSession(uint16) {}
++
++func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
++	t.Helper()
++	select {
++	case <-ch:
++	case <-time.After(3 * time.Second):
++		t.Fatal(what)
++	}
++}
++
++// The application closed a download while the carrier cannot be written to. Frames of this
++// session still in flight must not hold the read loop, which feeds the other sessions.
++func TestClosedSessionDoesNotHoldReadLoop(t *testing.T) {
++	owner := &jammedOwner{status: StatusEnd, entered: make(chan struct{}, 1), release: make(chan struct{})}
++	defer close(owner.release)
++	conn, s := newSession(owner, 1, "example.com", 443, time.Millisecond)
++	_ = conn.Close()
++	waitSignal(t, owner.entered, "no End was sent")
++
++	delivered := make(chan struct{})
++	go func() {
++		defer close(delivered)
++		for i := 0; i < 64; i++ {
++			_ = s.deliverFrame(Frame{SessionID: 1, Status: StatusKeep, Option: OptionData, Payload: make([]byte, 1024)})
++		}
++	}()
++	waitSignal(t, delivered, "the read loop waits for a closed session")
++}
++
++// The server ends a UDP session while its WriteTo hangs on a full carrier.
++func TestPacketEndDoesNotWaitForWriter(t *testing.T) {
++	owner := &jammedOwner{status: StatusNew, entered: make(chan struct{}, 1), release: make(chan struct{})}
++	defer close(owner.release)
++	conn, s := newPacketSession(owner, 1, "example.com", 53, [8]byte{})
++	go func() { _, _ = conn.WriteTo([]byte("x"), &net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 53}) }()
++	waitSignal(t, owner.entered, "nothing was written")
++
++	ended := make(chan struct{})
++	go func() {
++		defer close(ended)
++		_ = s.deliverFrame(Frame{SessionID: 1, Status: StatusEnd})
++	}()
++	waitSignal(t, ended, "the read loop waits for the writer of a UDP session")
++}
+diff --git a/transport/muxcool/helpers_test.go b/transport/muxcool/helpers_test.go
+index 263e89ee..99e74c2b 100644
+--- a/transport/muxcool/helpers_test.go
++++ b/transport/muxcool/helpers_test.go
+@@ -88,6 +88,10 @@ func newSession(
+ 	return logical, s
+ }
+ 
++func (s *session) deliverFrame(frame Frame) error {
++	return s.deliverDecodedFrame(decodedFrame{Frame: frame})
++}
++
+ func (s *session) deliver(payload []byte) error {
+ 	if len(payload) == 0 {
+ 		return nil
+diff --git a/transport/muxcool/packet_session.go b/transport/muxcool/packet_session.go
+index 2107877e..9e273f2c 100644
+--- a/transport/muxcool/packet_session.go
++++ b/transport/muxcool/packet_session.go
+@@ -263,20 +263,28 @@ func (s *packetSession) closeCarrier(cause error) {
+ 	s.finish(cause, false)
+ }
+ 
++// finish closes the session first and writes its End after that, outside
++// closeOnce (SlothClash core patch 0072): the carrier read loop calls it too and
++// must not wait for a WriteTo or an End stuck on a full carrier.
+ func (s *packetSession) finish(cause error, sendEnd bool) {
++	finished := false
+ 	s.closeOnce.Do(func() {
+-		s.writeMu.Lock()
+-		if sendEnd {
+-			_ = s.owner.writeFrame(Frame{SessionID: s.id, Status: StatusEnd})
+-		}
++		finished = true
+ 		s.causeMu.Lock()
+ 		s.cause = cause
+ 		s.causeMu.Unlock()
+ 		s.closedFast.Store(true)
+ 		close(s.done)
+-		s.writeMu.Unlock()
+-		s.owner.removeSession(s.id)
+ 	})
++	if !finished {
++		return
++	}
++	if sendEnd {
++		s.writeMu.Lock() // after the datagram being written
++		_ = s.owner.writeFrame(Frame{SessionID: s.id, Status: StatusEnd})
++		s.writeMu.Unlock()
++	}
++	s.owner.removeSession(s.id)
+ }
+ 
+ func (s *packetSession) terminalCause() error {
+diff --git a/transport/muxcool/pool.go b/transport/muxcool/pool.go
+index 19efa39f..e3b3927e 100644
+--- a/transport/muxcool/pool.go
++++ b/transport/muxcool/pool.go
+@@ -112,14 +112,9 @@ func (p *Pool) openContext(
+ 			return openedSession{}, ErrPoolClosed
+ 		}
+ 
+-		for _, worker := range p.workers {
+-			conn, err := openWorkerSession(worker, ctx, destination, port, globalID, packet, p.options.FirstPayloadTimeout)
+-			if err != nil {
+-				continue
+-			}
+-			p.stopIdleLocked(worker)
++		if opened, ok := p.reuseLocked(ctx, destination, port, globalID, packet, false); ok {
+ 			p.mu.Unlock()
+-			return conn, nil
++			return opened, nil
+ 		}
+ 
+ 		if dialing := p.dialing; dialing != nil {
+@@ -140,6 +135,11 @@ func (p *Pool) openContext(
+ 			var capacityWait <-chan struct{}
+ 			lease, capacityWait = p.options.CarrierLimiter.tryAcquire()
+ 			if lease == nil {
++				// No room for a fresh carrier: a silent or stuck one is still better than waiting.
++				if opened, ok := p.reuseLocked(ctx, destination, port, globalID, packet, true); ok {
++					p.mu.Unlock()
++					return opened, nil
++				}
+ 				changed := p.changed
+ 				done := p.done
+ 				p.mu.Unlock()
+@@ -209,6 +209,31 @@ func (p *Pool) openContext(
+ 	}
+ }
+ 
++// reuseLocked opens a session on an existing carrier. Carriers that are silent or
++// stuck behind a paused download are skipped unless stuck is set (SlothClash core
++// patch 0072).
++func (p *Pool) reuseLocked(
++	ctx context.Context,
++	destination string,
++	port uint16,
++	globalID [8]byte,
++	packet bool,
++	stuck bool,
++) (openedSession, bool) {
++	for _, worker := range p.workers {
++		if !stuck && (worker.silent() || worker.stalled()) {
++			continue
++		}
++		opened, err := openWorkerSession(worker, ctx, destination, port, globalID, packet, p.options.FirstPayloadTimeout)
++		if err != nil {
++			continue
++		}
++		p.stopIdleLocked(worker)
++		return opened, true
++	}
++	return openedSession{}, false
++}
++
+ func (p *Pool) signalAvailable(*carrierWorker) {
+ 	p.mu.Lock()
+ 	p.signalChangedLocked()
+diff --git a/transport/muxcool/session.go b/transport/muxcool/session.go
+index 50d6702f..31ff8018 100644
+--- a/transport/muxcool/session.go
++++ b/transport/muxcool/session.go
+@@ -235,14 +235,17 @@ func (s *session) closeCarrier(cause error) {
+ 	s.finish(cause, false)
+ }
+ 
++// finish closes the session before it writes the End (SlothClash core patch
++// 0072): that write waits while the carrier is full, and until done is closed the
++// carrier read loop waits for this session, which nobody reads any more, and with
++// it every other session.
+ func (s *session) finish(cause error, sendEnd bool) {
++	finished := false
+ 	s.closeOnce.Do(func() {
++		finished = true
+ 		s.causeMu.Lock()
+ 		s.cause = cause
+ 		s.causeMu.Unlock()
+-		if sendEnd {
+-			_ = s.owner.writeFrame(Frame{SessionID: s.id, Status: StatusEnd})
+-		}
+ 		close(s.done)
+ 		_ = s.peer.Close()
+ 		// A clean remote End is represented by closing the peer side only. That
+@@ -251,8 +254,14 @@ func (s *session) finish(cause error, sendEnd bool) {
+ 		if cause != nil || sendEnd {
+ 			_ = s.client.Close()
+ 		}
+-		s.owner.removeSession(s.id)
+ 	})
++	if !finished {
++		return
++	}
++	if sendEnd {
++		_ = s.owner.writeFrame(Frame{SessionID: s.id, Status: StatusEnd})
++	}
++	s.owner.removeSession(s.id)
+ }
+ 
+ func (s *session) terminalCause() error {
+diff --git a/transport/muxcool/silent_carrier_test.go b/transport/muxcool/silent_carrier_test.go
+new file mode 100644
+index 00000000..652654f5
+--- /dev/null
++++ b/transport/muxcool/silent_carrier_test.go
+@@ -0,0 +1,102 @@
++package muxcool
++
++import (
++	"context"
++	"io"
++	"testing"
++	"time"
++)
++
++func openSilentPool(t *testing.T, limit int) (*Pool, *fakeCarrierDialer) {
++	t.Helper()
++	dialer := &fakeCarrierDialer{}
++	options := testPoolOptions()
++	options.CarrierLimiter = NewCarrierLimiter(limit)
++	pool := NewPool(dialer.dial, options)
++	t.Cleanup(func() { _ = pool.Close() })
++	conn, err := pool.DialContext(context.Background(), "one.example", 80)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++	// The session was opened long ago and nothing has come back.
++	worker := pool.workers[0]
++	worker.mu.Lock()
++	if worker.waitingSince.IsZero() {
++		t.Fatal("opening a session did not start the wait")
++	}
++	worker.waitingSince = worker.waitingSince.Add(-silentCarrierTimeout)
++	worker.mu.Unlock()
++	return pool, dialer
++}
++
++func dialSilentPool(t *testing.T, pool *Pool) {
++	t.Helper()
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	conn, err := pool.DialContext(ctx, "two.example", 80)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++}
++
++// After a network change the old carrier is dead but not closed.
++func TestPoolSkipsSilentCarrier(t *testing.T) {
++	pool, dialer := openSilentPool(t, 0)
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 2 {
++		t.Fatalf("carrier dials = %d, want a fresh carrier", got)
++	}
++	// The fresh one is reused, a silent carrier does not cost a dial per session.
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 2 {
++		t.Fatalf("carrier dials = %d, want 2", got)
++	}
++}
++
++func TestPoolReusesCarrierOnceItAnswers(t *testing.T) {
++	pool, dialer := openSilentPool(t, 0)
++	dialer.carriers[0].inject(t, Frame{SessionID: 1, Status: StatusKeep, Option: OptionData, Payload: []byte("x")})
++	for deadline := time.Now().Add(2 * time.Second); pool.workers[0].silent(); time.Sleep(time.Millisecond) {
++		if time.Now().After(deadline) {
++			t.Fatal("an answer did not clear the silent state")
++		}
++	}
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 1 {
++		t.Fatalf("carrier dials = %d, want 1", got)
++	}
++}
++
++func TestPoolUsesSilentCarrierAtCarrierLimit(t *testing.T) {
++	pool, dialer := openSilentPool(t, 1)
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 1 {
++		t.Fatalf("carrier dials = %d, want 1", got)
++	}
++}
++
++// Quiet time alone is normal: a long download that ended, an idle chat.
++func TestAnsweredCarrierIsNotSilent(t *testing.T) {
++	carrier := newTestCarrier()
++	worker := newCarrierWorker(carrier, 8, 128, nil)
++	t.Cleanup(func() { worker.close(nil) })
++	conn, err := worker.openSession(context.Background(), "echo.example", 443, time.Hour)
++	if err != nil {
++		t.Fatal(err)
++	}
++	carrier.inject(t, Frame{SessionID: 1, Status: StatusKeep, Option: OptionData, Payload: []byte("x")})
++	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := conn.Write([]byte("more")); err != nil {
++		t.Fatal(err)
++	}
++	_ = conn.Close()
++	worker.mu.Lock()
++	defer worker.mu.Unlock()
++	if !worker.waitingSince.IsZero() {
++		t.Fatal("writes and End on an answered carrier must not start the wait")
++	}
++}
+diff --git a/transport/muxcool/stalled_carrier_test.go b/transport/muxcool/stalled_carrier_test.go
+new file mode 100644
+index 00000000..2ce68c8e
+--- /dev/null
++++ b/transport/muxcool/stalled_carrier_test.go
+@@ -0,0 +1,51 @@
++package muxcool
++
++import (
++	"context"
++	"io"
++	"testing"
++	"time"
++)
++
++// A download that its app has paused blocks the carrier for everybody. New sessions
++// go to another carrier, and come back once the download is read again.
++func TestPoolSkipsStalledCarrier(t *testing.T) {
++	dialer := &fakeCarrierDialer{}
++	pool := NewPool(dialer.dial, testPoolOptions())
++	t.Cleanup(func() { _ = pool.Close() })
++	paused, err := pool.DialContext(context.Background(), "one.example", 80)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = paused.Close() })
++
++	const frames = 60 // more than the queue and the joined write hold
++	payload := make([]byte, MaxPayloadSize)
++	go func() {
++		for i := 0; i < frames; i++ {
++			dialer.carriers[0].inject(t, Frame{SessionID: 1, Status: StatusKeep, Option: OptionData, Payload: payload})
++		}
++	}()
++	worker := pool.workers[0]
++	waitFor := func(want bool, what string) {
++		t.Helper()
++		for deadline := time.Now().Add(5 * time.Second); worker.stalled() != want; time.Sleep(time.Millisecond) {
++			if time.Now().After(deadline) {
++				t.Fatal(what)
++			}
++		}
++	}
++	waitFor(true, "the carrier is not seen as stuck")
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 2 {
++		t.Fatalf("carrier dials = %d, want a fresh carrier", got)
++	}
++	if _, err := io.CopyN(io.Discard, paused, frames*MaxPayloadSize); err != nil {
++		t.Fatal(err)
++	}
++	waitFor(false, "the carrier stays stuck after the download was read")
++	dialSilentPool(t, pool)
++	if got := dialer.callCount(); got != 2 {
++		t.Fatalf("carrier dials = %d, want 2", got)
++	}
++}
+diff --git a/transport/muxcool/worker.go b/transport/muxcool/worker.go
+index 7cda50cb..7c01778f 100644
+--- a/transport/muxcool/worker.go
++++ b/transport/muxcool/worker.go
+@@ -9,6 +9,18 @@ import (
+ 	"time"
+ )
+ 
++// silentCarrierTimeout is how long a carrier may stay silent after a session was
++// opened on it before new sessions prefer another carrier (SlothClash core patch
++// 0072). After a network change the old TCP connection is dead but not closed, and
++// without this every new session joins it until the kernel gives up.
++const silentCarrierTimeout = 5 * time.Second
++
++// stalledCarrierTimeout is how long one frame may wait for a session that does not
++// read before new sessions prefer another carrier. mux.cool has no flow control of
++// its own, so until the paused download is read or closed nothing arrives on this
++// carrier for anybody.
++const stalledCarrierTimeout = 300 * time.Millisecond
++
+ var errWorkerUnavailable = errors.New("mux.cool carrier is unavailable")
+ 
+ type carrierWorker struct {
+@@ -30,6 +42,13 @@ type carrierWorker struct {
+ 	closedFast  atomic.Bool
+ 	closeErr    error
+ 	closeOnce   sync.Once
++	ends        endQueue
++	// waitingSince is when the oldest session still without any answer from the
++	// carrier was opened, zero once anything is read.
++	waitingSince time.Time
++	// deliveringSince is when the read loop began to hand over the current frame,
++	// in Unix nanoseconds, zero between frames.
++	deliveringSince atomic.Int64
+ }
+ 
+ func newCarrierWorker(conn net.Conn, maxActive, maxLifetime int, onClosed func(*carrierWorker)) *carrierWorker {
+@@ -96,6 +115,9 @@ func (w *carrierWorker) allocateIDLocked() (uint16, error) {
+ 	}
+ 	w.nextID++
+ 	w.lifetime++
++	if w.waitingSince.IsZero() {
++		w.waitingSince = time.Now()
++	}
+ 	if w.lifetime >= w.maxLifetime || w.nextID == uint32(^uint16(0)) {
+ 		w.draining = true
+ 	}
+@@ -106,6 +128,18 @@ func (w *carrierWorker) availableLocked() bool {
+ 	return !w.closed && !w.draining && len(w.sessions) < w.maxActive && w.lifetime < w.maxLifetime && w.nextID < uint32(^uint16(0))
+ }
+ 
++func (w *carrierWorker) silent() bool {
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	return !w.waitingSince.IsZero() && time.Since(w.waitingSince) >= silentCarrierTimeout
++}
++
++// stalled reports that the read loop is stuck behind a session that does not read.
++func (w *carrierWorker) stalled() bool {
++	since := w.deliveringSince.Load()
++	return since != 0 && time.Now().UnixNano()-since >= int64(stalledCarrierTimeout)
++}
++
+ func (w *carrierWorker) activeSessions() int {
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+@@ -168,6 +202,9 @@ func (w *carrierWorker) readLoop() {
+ 			w.close(err)
+ 			return
+ 		}
++		w.mu.Lock()
++		w.waitingSince = time.Time{}
++		w.mu.Unlock()
+ 		if frame.Status == StatusKeepAlive {
+ 			frame.releasePayload()
+ 			continue
+@@ -181,19 +218,32 @@ func (w *carrierWorker) readLoop() {
+ 			if frame.Status == StatusEnd {
+ 				continue
+ 			}
+-			if err := w.writeFrame(Frame{SessionID: frame.SessionID, Status: StatusEnd}); err != nil {
+-				return
+-			}
++			// not a blocking write: the read loop feeds the other sessions
++			w.ends.push(endRequest{id: frame.SessionID}, w.writeQueuedEnd)
+ 			continue
+ 		}
+ 
+-		if err := logicalSession.deliverDecodedFrame(frame); err != nil && !errors.Is(err, net.ErrClosed) {
++		w.deliveringSince.Store(time.Now().UnixNano())
++		err = logicalSession.deliverDecodedFrame(frame)
++		w.deliveringSince.Store(0)
++		if err != nil && !errors.Is(err, net.ErrClosed) {
+ 			w.close(err)
+ 			return
+ 		}
+ 	}
+ }
+ 
++func (w *carrierWorker) writeQueuedEnd(request endRequest) error {
++	w.mu.Lock()
++	_, live := w.sessions[request.id]
++	w.mu.Unlock()
++	if live {
++		// The ID now belongs to a new local session; its End would close it.
++		return nil
++	}
++	return w.writeFrame(Frame{SessionID: request.id, Status: StatusEnd, Option: request.option})
++}
++
+ func (w *carrierWorker) close(cause error) {
+ 	w.closeOnce.Do(func() {
+ 		if cause == nil {
+@@ -211,6 +261,7 @@ func (w *carrierWorker) close(cause error) {
+ 		w.sessions = nil
+ 		w.mu.Unlock()
+ 
++		w.ends.stop()
+ 		_ = w.conn.Close()
+ 		for _, logicalSession := range sessions {
+ 			logicalSession.closeCarrier(cause)

@@ -43,6 +43,10 @@
 - After a network change, for example from Wi-Fi to a cable, the servers of `nameserver-policy` and `proxy-server-nameserver-policy` no longer hang on connections of the old network.
 - XHTTP packet-up: when a part of the upload is lost on the way, the connection now ends after 30 seconds without data instead of hanging.
 - VLESS Encryption with 0-RTT on macOS and Linux: the first connections after the computer wakes up no longer fail because of an expired ticket.
+- A DNS query over plain UDP that got lost is sent again after a second instead of failing after five.
+- Proxy groups: a connection the app itself canceled no longer counts against the server, and one outage starts one check of the group.
+- XHTTP uses less memory: closed connections are released at once.
+- `mux.cool`: a paused download or a closed connection no longer holds up the others, and new connections skip a link that stopped answering.
 
 **📌 Known limitations**
 - Windows on ARM64: the app is native, the core inside it is the x64 build and runs through the x64 emulation of Windows 11, as in 1.0.0.
@@ -89,6 +93,10 @@
 - После смены сети, например с Wi-Fi на кабель, серверы из `nameserver-policy` и `proxy-server-nameserver-policy` больше не зависают на соединениях старой сети.
 - XHTTP packet-up: если часть отправки потерялась по дороге, соединение завершается через 30 секунд без данных, а не висит.
 - VLESS Encryption с 0-RTT на macOS и Linux: первые соединения после выхода компьютера из сна больше не срываются из-за просроченного билета.
+- DNS-запрос по обычному UDP, который потерялся в пути, отправляется снова через секунду, а не завершается ошибкой через пять.
+- Группы прокси: соединение, отменённое самим приложением, больше не засчитывается серверу как отказ, а один сбой запускает одну проверку группы.
+- XHTTP расходует меньше памяти: закрытые соединения освобождаются сразу.
+- `mux.cool`: приостановленная загрузка или закрытое соединение больше не задерживают остальные, а новые соединения обходят канал, который перестал отвечать.
 
 **📌 Известные ограничения**
 - Windows на ARM64: приложение нативное, а ядро внутри него собрано для x64 и работает через эмуляцию x64 в Windows 11, как и в 1.0.0.

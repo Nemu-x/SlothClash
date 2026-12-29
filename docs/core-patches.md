@@ -1579,6 +1579,17 @@ From [Citrus](https://github.com/getmikan/Citrus) (ad19311e, GPL-3.0), after
 Tests: `udp_resend_test.go`.
 mihomo: none claimed. Delete when it resends itself.
 
+### 0071 A closed XHTTP connection frees its TLS state
+
+The HTTP/2 client keeps timers on a closed connection (ping 45 s, idle 300 s), and through them the
+whole TLS state stayed in memory until they fired. The transport now gets a thin wrapper that lets go
+of the connection once it is closed.
+
+From [Rerowros/veles](https://github.com/Rerowros/veles) (753da24, v1.19.36-veles.1-rc.1, GPL-3.0), P63,
+as in [Citrus](https://github.com/getmikan/Citrus) 0e504d22.
+
+Tests: `closed_conn_test.go`. mihomo: none claimed. Delete when it is fixed there.
+
 ### What else Rerowros/veles changes
 
 [Veles](https://github.com/Rerowros/veles) (checked up to v1.19.34-veles.1) is a mihomo fork. 0029,
